@@ -731,3 +731,9 @@ main, .main-col { overflow-x: clip; }
 /* vistos sempre centrados nos círculos/caixas */
 button.check, .md .cb { padding: 0; line-height: 0; }
 button.check .ic, .md .cb .ic { margin: 0; }
+
+/* zona do indicador inicial / barra de navegação do telemóvel: sempre com o fundo da app */
+body::after {
+  content: ""; position: fixed; left: 0; right: 0; bottom: 0; z-index: 9; pointer-events: none;
+  height: env(safe-area-inset-bottom, 0px); background: rgb(var(--bg-rgb));
+}
