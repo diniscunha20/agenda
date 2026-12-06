@@ -20,6 +20,7 @@ const state = {
   token: null, expires: 0, view: 'today', addType: 'event',
   calendars: [], events: [], tasks: [], loaded: false, loading: false,
   group: null,        // filtro de grupo ativo
+  expandedDay: null,  // dia aberto na vista Semana (yyyy-mm-dd)
   dayOffset: 0,       // dia mostrado na aba Hoje (0 = hoje)
   detail: null,       // { kind: 'event'|'task', key }
   editing: null,      // { kind, e|t } quando o formulário está a editar
@@ -211,7 +212,7 @@ function cleanTitle(t, capitalize) {
 
 function parseQuick(text) {
   const norm = deaccent(text);
-  let time = null, date = null;
+  let time = null, date = null, explicitDate = false;
   const spans = [];
   for (const r of TIME_RULES) {
     const hit = lastMatch(r.re, norm);
@@ -219,7 +220,7 @@ function parseQuick(text) {
     const v = r.fn(hit.m);
     if (!v || v.h > 23 || v.mi > 59) continue;
     time = `${pad(v.h)}:${pad(v.mi)}`;
-    if (v.date) date = v.date;
+    if (v.date) { date = v.date; explicitDate = true; }
     spans.push([hit.start, hit.end]);
     break;
   }
@@ -230,6 +231,7 @@ function parseQuick(text) {
       const d = r.fn(hit.m);
       if (!d) continue;
       date = d;
+      explicitDate = true;
       spans.push([hit.start, hit.end]);
       break;
     }
@@ -245,7 +247,7 @@ function parseQuick(text) {
   }
   const day = dayName(date);
   const label = (['Hoje', 'Amanhã'].includes(day) ? day : fmtDay(date, { weekday: 'short', day: 'numeric', month: 'short' })) + (time ? ` · ${time}` : '');
-  return { title, date, time, label };
+  return { title, date, time, label, explicitDate };
 }
 
 /* ---------- grupos e metadados ---------- */
@@ -640,10 +642,18 @@ function renderToday() {
     : '';
   const emptyTasks = isToday ? `${icon('party-popper', 16)} Sem tarefas para hoje.` : 'Sem tarefas para este dia.';
   const emptyEvents = isToday ? `${icon('coffee', 16)} Nada marcado para hoje.` : 'Nada marcado.';
-  return dayNavHtml(d0) + overdueHtml + '<div class="view-grid today-grid">'
+  return overdueHtml + '<div class="view-grid today-grid">'
     + group('Tarefas', tasks.length ? tasks.map((t) => taskHtml(t, false)).join('') : empty(emptyTasks), tasks.length)
     + group('Eventos', evs.length ? evs.map((e) => eventHtml(e, d0)).join('') : empty(emptyEvents), evs.length)
     + '</div>';
+}
+
+function goToDay(date) {
+  const prev = state.dayOffset;
+  state.dayOffset = Math.round((startOfDay(date) - today()) / 86400000);
+  if (state.view !== 'today') { state.view = 'today'; render('fade'); window.scrollTo({ top: 0 }); }
+  else if (state.dayOffset !== prev) render(state.dayOffset > prev ? 'slide-l' : 'slide-r');
+  ensureEventsFor(selectedDay());
 }
 
 function changeDay(delta) {
@@ -654,17 +664,50 @@ function changeDay(delta) {
   ensureEventsFor(selectedDay());
 }
 
+function quickAddHtml(day) {
+  const k = ymd(day);
+  return `<div class="quick-add">
+    <form class="qa-form" data-qa="${k}">
+      <input name="qa" placeholder="Nova tarefa para ${esc(dayName(day).toLowerCase())}…" autocomplete="off" enterkeyhint="done">
+      <button type="submit" class="qa-go" aria-label="Adicionar tarefa">${icon('plus', 18)}</button>
+    </form>
+    <div class="qa-actions">
+      <button type="button" data-qa-event="${k}">${icon('calendar-plus', 15)}Evento</button>
+      <button type="button" data-qa-open="${k}">${icon('calendar-days', 15)}Ver dia</button>
+    </div>
+  </div>`;
+}
+
 function renderWeek() {
   const t0 = today();
   let html = '';
   for (let i = 0; i < DAYS; i++) {
     const day = addDays(t0, i);
+    const k = ymd(day);
+    const open = state.expandedDay === k;
     const evs = eventsOnDay(day);
     const tasks = openFirst(state.tasks.filter((t) => { const d = taskDue(t); return d && +d === +day && visibleTask(t); }));
     const inner = evs.map((e) => eventHtml(e, day)).join('') + tasks.map((t) => taskHtml(t, false)).join('');
-    html += `<section class="group day-col${i === 0 ? ' is-today' : ''}"><h3>${dayName(day)}</h3>${inner || empty('Livre')}</section>`;
+    html += `<section class="group day-col${i === 0 ? ' is-today' : ''}${open ? ' expanded' : ''}">
+      <h3><button type="button" class="day-head" data-expand="${k}" aria-expanded="${open}">
+        <span>${dayName(day)}</span>${evs.length + tasks.length ? `<span class="cnt">${evs.length + tasks.length}</span>` : ''}
+        <span class="day-add">${icon(open ? 'x' : 'plus', 15)}</span></button></h3>
+      ${open ? quickAddHtml(day) : ''}
+      ${inner || (open ? '' : empty('Livre'))}</section>`;
   }
   return `<div class="view-grid week-grid">${html}</div>`;
+}
+
+async function quickAddTask(dayKey, text) {
+  const r = parseQuick(text);
+  const title = r ? r.title : text;
+  const due = r && r.explicitDate ? ymd(r.date) : dayKey;
+  const body = { title, notes: buildTaskNotes({ time: r && r.time, group: state.group || '', notes: '' }), due: `${due}T00:00:00.000Z` };
+  const t = await api(`${TASKS}/lists/@default/tasks`, { method: 'POST', body: JSON.stringify(body) });
+  state.tasks.push(t);
+  state.tasks.sort((a, b) => (taskDue(a) || 8.64e15) - (taskDue(b) || 8.64e15));
+  saveCache();
+  return { t, due };
 }
 
 function renderTasks() {
@@ -679,7 +722,14 @@ function renderTasks() {
   }
   if (!all.length) return empty(state.group ? 'Sem tarefas neste grupo.' : `${icon('party-popper', 16)} Não tens tarefas por fazer.`);
   const g = (title, items, due) => items.length ? group(title, items.map((t) => taskHtml(t, due)).join(''), items.length) : '';
-  return `<div class="view-grid tasks-grid">${g('Atrasadas', late, true) + g('Hoje', now, false) + g('Próximas', next, true) + g('Sem data', none, false) + (list.length ? '' : empty(`${icon('party-popper', 16)} Tudo feito!`)) + g('Concluídas (14 dias)', finished, false)}</div>`;
+  const byDay = (items) => {
+    const map = new Map();
+    items.forEach((t) => { const k = ymd(taskDue(t)); if (!map.has(k)) map.set(k, []); map.get(k).push(t); });
+    return [...map.entries()].map(([k, list]) =>
+      `<div class="subday"><h4>${icon('calendar', 13)}${esc(dayName(parseYmd(k)))}<span>${list.length}</span></h4>${list.map((t) => taskHtml(t, false)).join('')}</div>`).join('');
+  };
+  const nextHtml = next.length ? group('Próximas', byDay(next), next.length) : '';
+  return `<div class="view-grid tasks-grid">${g('Atrasadas', late, true) + g('Hoje', now, false) + nextHtml + g('Sem data', none, false) + (list.length ? '' : empty(`${icon('party-popper', 16)} Tudo feito!`)) + g('Concluídas (14 dias)', finished, false)}</div>`;
 }
 
 function groupChips(current, attr, withNew = true) {
@@ -701,9 +751,16 @@ function renderGroupBar() {
 const VIEW_ORDER = ['today', 'week', 'tasks'];
 function render(anim) {
   const titles = { today: 'Hoje', week: 'Próximos 7 dias', tasks: 'Tarefas' };
-  const base = state.view === 'today' ? dayName(selectedDay()) : titles[state.view];
+  const sd = selectedDay();
+  const shortDay = ['Hoje', 'Amanhã', 'Ontem'].includes(dayName(sd)) ? dayName(sd) : cap(fmtDay(sd, { weekday: 'short', day: 'numeric', month: 'numeric' }));
+  const base = state.view === 'today' ? (matchMedia('(max-width: 959px)').matches ? shortDay : dayName(sd)) : titles[state.view];
+  $('#title-row').classList.toggle('day-mode', state.view === 'today');
+  $('#eyebrow-row').classList.toggle('day-mode', state.view === 'today');
+  $('#day-today').classList.toggle('hidden', state.view !== 'today' || state.dayOffset === 0);
+  $('#day-input').value = ymd(selectedDay());
   $('#view-title').textContent = state.group ? `${base} · ${state.group}` : base;
-  $('#today-label').textContent = cap(fmtDay(state.view === 'today' ? selectedDay() : new Date(), { weekday: 'long', day: 'numeric', month: 'long' }));
+  const small = matchMedia('(max-width: 959px)').matches && state.view === 'today';
+  $('#today-label').textContent = cap(fmtDay(state.view === 'today' ? selectedDay() : new Date(), { weekday: small ? 'short' : 'long', day: 'numeric', month: small ? 'short' : 'long' }));
   document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
   moveIndicator();
   renderGroupBar();
@@ -1240,6 +1297,12 @@ function openSheet(opts = {}) {
     f.notes.value = m.notes;
     state.formGroup = m.group;
     state.editTaskTime = m.time;
+  } else if (opts.preset) {
+    setAddType(opts.preset.type || 'task');
+    f.date.value = opts.preset.date || '';
+    fillCalendars();
+    setReminder('default');
+    state.formGroup = state.group || '';
   } else {
     setAddType('task');
     f.date.value = state.view === 'tasks' ? '' : ymd(state.view === 'today' ? selectedDay() : now);
@@ -1860,9 +1923,45 @@ function init() {
   });
   $('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('#sheet').close(); });
 
+  $('#day-prev').addEventListener('click', () => changeDay(-1));
+  $('#day-next').addEventListener('click', () => changeDay(1));
+  $('#day-today').addEventListener('click', () => changeDay(0));
+  $('#day-pick').addEventListener('click', () => {
+    const inp = $('#day-input');
+    inp.value = ymd(selectedDay());
+    try { inp.showPicker(); } catch { inp.focus(); inp.click(); }
+  });
+  $('#day-input').addEventListener('change', (e) => { if (e.target.value) goToDay(parseYmd(e.target.value)); });
+  $('#content').addEventListener('submit', async (e) => {
+    const f = e.target.closest('.qa-form');
+    if (!f) return;
+    e.preventDefault();
+    const input = f.qa;
+    const text = input.value.trim();
+    if (!text) return;
+    input.disabled = true;
+    try {
+      const { due } = await quickAddTask(f.dataset.qa, text);
+      if (due !== f.dataset.qa) state.expandedDay = due;
+      render();
+      const again = document.querySelector(`.qa-form[data-qa="${state.expandedDay}"] input`);
+      if (again) again.focus();
+      toast(`Tarefa adicionada${due !== f.dataset.qa ? ' para ' + dayName(parseYmd(due)).toLowerCase() : ''} ✓`);
+    } catch (err) { input.disabled = false; fail(err); }
+  });
   $('#content').addEventListener('click', (e) => {
-    const dn = e.target.closest('[data-day]');
-    if (dn) { changeDay(Number(dn.dataset.day)); return; }
+    const ex = e.target.closest('[data-expand]');
+    if (ex) {
+      state.expandedDay = state.expandedDay === ex.dataset.expand ? null : ex.dataset.expand;
+      render();
+      const inp = document.querySelector(`.qa-form[data-qa="${state.expandedDay}"] input`);
+      if (inp && matchMedia('(hover: hover)').matches) inp.focus();
+      return;
+    }
+    const qe = e.target.closest('[data-qa-event]');
+    if (qe) { openSheet({ preset: { type: 'event', date: qe.dataset.qaEvent } }); return; }
+    const qo = e.target.closest('[data-qa-open]');
+    if (qo) { goToDay(parseYmd(qo.dataset.qaOpen)); return; }
     const done = e.target.closest('[data-task]');
     if (done) { done.classList.toggle('done'); setTimeout(() => toggleTask(done.dataset.task), 200); return; }
     const evb = e.target.closest('[data-ev]');

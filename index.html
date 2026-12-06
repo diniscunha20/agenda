@@ -12,12 +12,12 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="stylesheet" href="style.css?v=10">
-<script src="theme.js?v=10"></script>
+<link rel="stylesheet" href="style.css?v=12">
+<script src="theme.js?v=12"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="config.js?v=10"></script>
-<script src="icons.js?v=10" defer></script>
-<script src="app.js?v=10" defer></script>
+<script src="config.js?v=12"></script>
+<script src="icons.js?v=12" defer></script>
+<script src="app.js?v=12" defer></script>
 </head>
 <body>
 <div class="shell">
@@ -42,8 +42,19 @@
   <div class="main-col">
     <header class="top">
       <div class="top-text">
-        <p class="eyebrow" id="today-label"></p>
-        <h1 id="view-title">Hoje</h1>
+        <div class="eyebrow-row" id="eyebrow-row">
+          <p class="eyebrow" id="today-label"></p>
+          <span class="day-pick-wrap day-only">
+            <button type="button" class="mini-btn" id="day-pick" aria-label="Escolher data"><span data-icon="calendar" data-size="15"></span><span class="lbl">Escolher dia</span></button>
+            <input type="date" id="day-input" tabindex="-1" aria-hidden="true">
+          </span>
+          <button type="button" class="mini-btn day-only hidden" id="day-today"><span data-icon="calendar-check" data-size="15"></span><span class="lbl">Hoje</span></button>
+        </div>
+        <div class="title-row" id="title-row">
+          <button type="button" class="title-btn day-only" id="day-prev" aria-label="Dia anterior"><span data-icon="chevron-left" data-size="22"></span></button>
+          <h1 id="view-title">Hoje</h1>
+          <button type="button" class="title-btn day-only" id="day-next" aria-label="Dia seguinte"><span data-icon="chevron-right" data-size="22"></span></button>
+        </div>
       </div>
       <div class="top-actions">
         <button type="button" class="icon-btn mobile-only" data-open-settings aria-label="Personalizar" title="Personalizar"><span data-icon="palette"></span></button>

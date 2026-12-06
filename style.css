@@ -635,3 +635,84 @@ body.noscroll { overflow: hidden; }
   .day-nav { max-width: 520px; }
   .group.overdue { max-width: none; }
 }
+
+/* ---------- título com navegação de dias ---------- */
+.top-text { min-width: 0; flex: 1; }
+.eyebrow-row { display: flex; align-items: center; gap: 6px; min-height: 22px; min-width: 0; }
+.eyebrow-row .eyebrow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.eyebrow-row > .mini-btn, .eyebrow-row > .day-pick-wrap { flex: none; }
+.title-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.title-row h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title-row.day-mode { margin-left: -8px; }
+.title-row.day-mode h1 { padding: 0 2px; }
+.day-only { display: none !important; }
+.day-mode > .day-only { display: inline-flex !important; }
+.day-mode > .day-only.hidden { display: none !important; }
+.title-btn {
+  width: 34px; height: 34px; border-radius: 50%; flex: none;
+  display: grid; place-items: center; color: var(--muted);
+  transition: background 0.2s, color 0.2s, transform 0.2s var(--ease);
+}
+.title-btn:hover { background: var(--card); color: var(--text); }
+.title-btn:active { transform: scale(0.88); }
+.mini-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 9px; border-radius: 99px; font-size: 12.5px; font-weight: 650;
+  background: var(--accent-soft); color: var(--accent-text);
+  transition: transform 0.2s var(--ease), filter 0.2s;
+}
+.mini-btn:active { transform: scale(0.94); }
+#day-today { background: var(--card); color: var(--text); box-shadow: var(--shadow-sm); }
+.day-pick-wrap { position: relative; }
+#day-input { position: absolute; left: 0; bottom: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; padding: 0; border: 0; }
+@media (max-width: 959px) {
+  .title-row.day-mode h1 { font-size: clamp(24px, 7vw, 32px); }
+  #day-pick .lbl { display: none; }
+  #day-pick { padding: 4px 7px; }
+}
+
+/* ---------- semana: dia expandido ---------- */
+.day-col > h3 { margin-bottom: 8px; }
+.day-head {
+  display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+  font: inherit; text-transform: inherit; letter-spacing: inherit; color: inherit;
+  padding: 2px 0; border-radius: 8px;
+}
+.day-head .cnt { font-size: 11.5px; background: var(--card-2); color: var(--muted); padding: 1px 8px; border-radius: 99px; letter-spacing: 0; }
+.day-add {
+  margin-left: auto; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--card); color: var(--accent-text); box-shadow: var(--shadow-sm);
+  transition: transform 0.3s var(--ease), background 0.2s;
+}
+.day-head:hover .day-add { transform: scale(1.08); }
+.day-col.expanded .day-add { background: var(--accent); color: var(--on-accent); }
+.day-col.expanded {
+  background: color-mix(in srgb, var(--accent) 6%, var(--card)); border-radius: 20px; padding: 12px 10px 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.quick-add { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; animation: fadeIn 0.25s var(--ease) both; }
+form.qa-form { flex-direction: row; padding: 0; gap: 8px; }
+form.qa-form input { flex: 1; background: var(--card); box-shadow: var(--shadow-sm); }
+.qa-go {
+  width: 46px; flex: none; border-radius: 12px; display: grid; place-items: center;
+  background: var(--accent); color: var(--on-accent);
+}
+.qa-go:active { transform: scale(0.95); }
+.qa-actions { display: flex; gap: 8px; }
+.qa-actions button {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 9px; border-radius: 11px; background: var(--card); font-size: 14px; font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+@media (min-width: 960px) {
+  .week-grid > .day-col.expanded { grid-column: span 2; }
+}
+
+/* ---------- tarefas: próximas por dia ---------- */
+.subday + .subday { margin-top: 10px; }
+.subday h4 {
+  display: flex; align-items: center; gap: 6px; margin: 4px 6px 7px;
+  font-size: 13px; font-weight: 650; color: var(--text);
+}
+.subday h4 .ic { color: var(--muted); }
+.subday h4 span { font-size: 11px; color: var(--muted); background: var(--card-2); padding: 0 7px; border-radius: 99px; }
