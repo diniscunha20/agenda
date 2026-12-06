@@ -1256,7 +1256,7 @@ function openCtxMenu(row, x, y) {
   const menu = $('#ctx-menu');
   menu.innerHTML = `<div class="ctx-title">${esc(kind === 'task' ? item.title : (item.summary || '(sem título)'))}</div>`
     + acts.map(([a, ic, l]) => `<button type="button" role="menuitem" data-act="${a}" class="${a === 'delete' ? 'danger-text' : ''}">${icon(ic, 17)}<span>${l}</span></button>`).join('');
-  ctxOpen = { kind, key, row, at: Date.now() };
+  ctxOpen = { kind, key, row, at: Date.now(), fingerDown: false };
   row.classList.add('ctx-on');
   menu.classList.remove('hidden');
   $('#ctx-scrim').classList.remove('hidden');
@@ -1318,9 +1318,9 @@ function setupLongPress(container) {
       if (!target) return;
       target.classList.remove('pressing');
       swallowClick = true;
-      setTimeout(() => { swallowClick = false; }, 900);
       if (navigator.vibrate) navigator.vibrate(12);
       openCtxMenu(target, start.x, start.y);
+      if (ctxOpen) ctxOpen.fingerDown = true;
     }, HOLD);
   };
   // Toque (telemóvel): eventos de toque, que o iPhone não cancela a meio do gesto
@@ -1335,8 +1335,15 @@ function setupLongPress(container) {
     const t = e.touches[0];
     if (Math.hypot(t.clientX - start.x, t.clientY - start.y) > 10) cancel();
   }, { passive: true });
-  container.addEventListener('touchend', cancel, { passive: true });
-  container.addEventListener('touchcancel', cancel, { passive: true });
+  const release = () => {
+    cancel();
+    if (ctxOpen && ctxOpen.fingerDown) {
+      // largou o dedo: o menu fica aberto; ignorar o "clique" que o sistema gera a seguir
+      setTimeout(() => { if (ctxOpen) ctxOpen.fingerDown = false; swallowClick = false; }, 450);
+    }
+  };
+  container.addEventListener('touchend', release, { passive: true });
+  container.addEventListener('touchcancel', release, { passive: true });
   // Rato (PC): botão direito
   container.addEventListener('contextmenu', (e) => {
     const r = e.target.closest(ITEM_SEL);
@@ -2246,16 +2253,13 @@ function init() {
   $('#ctx-menu').addEventListener('click', onCtxAction);
   $('#ctx-scrim').addEventListener('pointerdown', (e) => {
     e.preventDefault();
-    if (ctxOpen && Date.now() - ctxOpen.at < 350) return; // o dedo que abriu o menu ainda está a sair
+    if (ctxOpen && ctxOpen.fingerDown) return; // ainda é o dedo que abriu o menu
     closeCtxMenu();
   });
-  $('#ctx-scrim').addEventListener('contextmenu', (e) => { e.preventDefault(); closeCtxMenu(); });
+  $('#ctx-scrim').addEventListener('contextmenu', (e) => e.preventDefault());
+  $('#ctx-menu').addEventListener('contextmenu', (e) => e.preventDefault());
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCtxMenu(); });
-  let ctxScrollY = 0;
-  window.addEventListener('scroll', () => {
-    if (!ctxOpen) { ctxScrollY = scrollY; return; }
-    if (Math.abs(scrollY - ctxScrollY) > 24) closeCtxMenu();
-  }, { passive: true });
+
   $('#detail-back').addEventListener('click', closeDetail);
   $('#detail-edit').addEventListener('click', editCurrent);
   $('#detail-delete').addEventListener('click', deleteCurrent);
