@@ -459,9 +459,12 @@ async function loadEvents() {
 }
 
 async function loadTasks() {
-  const params = new URLSearchParams({ showCompleted: 'false', showHidden: 'false', maxResults: '100' });
+  const params = new URLSearchParams({
+    showCompleted: 'true', showHidden: 'true', maxResults: '100',
+    completedMin: addDays(today(), -14).toISOString(),
+  });
   const d = await api(`${TASKS}/lists/@default/tasks?${params}`);
-  state.tasks = (d.items || []).filter((t) => t.title && t.status !== 'completed' && !isRecentlyDone(t.id)).sort((a, b) => {
+  state.tasks = (d.items || []).filter((t) => t.title && !t.deleted).map(applyPending).sort((a, b) => {
     const da = taskDue(a), db = taskDue(b);
     if (da && db) return da - db;
     if (da) return -1;
@@ -491,9 +494,14 @@ async function loadAll() {
   loadPages();
 }
 
-// Tarefas concluídas há pouco: ficam escondidas mesmo que chegue uma lista antiga do servidor.
-const recentlyDone = new Map(); // id -> momento
-const isRecentlyDone = (id) => { const at = recentlyDone.get(id); return at && Date.now() - at < 120000; };
+// Estado acabado de mudar no telemóvel: ganha a uma lista antiga que chegue do servidor.
+const pending = new Map(); // id -> { status, at }
+const isDone = (t) => !!t && t.status === 'completed';
+function applyPending(t) {
+  const p = pending.get(t.id);
+  if (!p || Date.now() - p.at > 120000) return t;
+  return { ...t, status: p.status, completed: p.status === 'completed' ? (t.completed || new Date().toISOString()) : undefined };
+}
 
 function refreshAllViews() {
   for (const fn of [render, renderPage, renderDetail]) {
@@ -501,41 +509,37 @@ function refreshAllViews() {
   }
 }
 
-function animateOut(id) {
-  document.querySelectorAll(`[data-task="${CSS.escape(id)}"]`).forEach((b) => {
-    const row = b.closest('.item');
-    if (row && !row.classList.contains('leaving')) row.classList.add('leaving');
-  });
-}
-
-async function completeTask(id) {
+async function toggleTask(id, forceDone) {
   if (!tokenValid()) {
-    document.querySelectorAll('button.check.done').forEach((b) => b.classList.remove('done'));
     needLogin();
-    toast('A sessão do Google expirou. Toca em Continuar e volta a marcar a tarefa.');
+    refreshAllViews();
+    toast('A sessão do Google expirou. Toca em Continuar e volta a tentar.');
     return;
   }
   const t = state.tasks.find((x) => x.id === id);
-  recentlyDone.set(id, Date.now());
-  // O pedido sai logo, antes de mexer no ecrã, para nada o poder impedir.
-  const req = api(`${TASKS}/lists/@default/tasks/${enc(id)}`, {
-    method: 'PATCH', body: JSON.stringify({ status: 'completed' }),
-  });
-  animateOut(id);
-  state.tasks = state.tasks.filter((x) => x.id !== id);
-  setTimeout(refreshAllViews, 280);
+  if (!t) return;
+  const done = forceDone !== undefined ? forceDone : !isDone(t);
+  const before = { ...t };
+  const status = done ? 'completed' : 'needsAction';
+  pending.set(id, { status, at: Date.now() });
+  const body = done ? { status } : { status, completed: null };
+  const req = api(`${TASKS}/lists/@default/tasks/${enc(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+  state.tasks = state.tasks.map((x) => (x.id === id ? applyPending(x) : x));
+  setTimeout(refreshAllViews, 260);
   try {
-    await req;
+    const upd = await req;
+    state.tasks = state.tasks.map((x) => (x.id === id ? applyPending(upd) : x));
     saveCache();
-    toast(`Tarefa concluída ✓`);
+    toast(done ? 'Tarefa concluída ✓' : 'Tarefa reaberta');
   } catch (err) {
-    recentlyDone.delete(id);
-    if (t && !state.tasks.some((x) => x.id === id)) state.tasks.push(t);
+    pending.delete(id);
+    state.tasks = state.tasks.map((x) => (x.id === id ? before : x));
     refreshAllViews();
-    if (err.message === 'auth') toast('A sessão do Google expirou. Toca em Continuar e volta a marcar a tarefa.');
-    else toast('Não foi possível concluir a tarefa: ' + err.message);
+    if (err.message === 'auth') toast('A sessão do Google expirou. Toca em Continuar e volta a tentar.');
+    else toast('Não foi possível atualizar a tarefa: ' + err.message);
   }
 }
+const completeTask = (id) => toggleTask(id, true);
 
 /* ---------- listas ---------- */
 const visibleEvent = (e) => !state.group || evMeta(e).group === state.group;
@@ -571,26 +575,34 @@ function eventHtml(ev, day) {
 function taskHtml(t, showDue = true) {
   const m = taskMeta(t);
   const due = taskDue(t);
-  const overdue = due && due < today();
+  const done = isDone(t);
+  const overdue = !done && due && due < today();
   const sub = [m.time ? `${icon('clock', 13)}${m.time}` : '', m.notes ? esc(m.notes.split('\n')[0]) : ''].filter(Boolean).join(' · ');
-  return `<div class="item task">
-    <button type="button" class="check" data-task="${esc(t.id)}" aria-label="Concluir ${esc(t.title)}">${icon('check', 14)}</button>
+  return `<div class="item task${done ? ' is-done' : ''}">
+    <button type="button" class="check${done ? ' done' : ''}" data-task="${esc(t.id)}" aria-label="${done ? 'Reabrir' : 'Concluir'} ${esc(t.title)}">${icon('check', 14)}</button>
     <button type="button" class="body open" data-task-open="${esc(t.id)}"><span class="title">${esc(t.title)}</span>
     ${m.group || sub ? `<span class="meta">${tagHtml(m.group)}${sub}</span>` : ''}</button>
     ${showDue && due ? `<span class="due ${overdue ? 'late' : ''}">${esc(dayName(due))}</span>` : ''}
   </div>`;
 }
 
+const openFirst = (list) => [...list.filter((t) => !isDone(t)), ...list.filter(isDone)];
+const doneOn = (t, day) => isDone(t) && t.completed && sameDay(new Date(t.completed), day);
 const empty = (msg) => `<p class="empty">${msg}</p>`;
 const group = (title, inner, count) => `<section class="group"><h3>${title}${count != null ? `<span>${count}</span>` : ''}</h3>${inner}</section>`;
 
 function renderToday() {
   const t0 = today();
   const evs = eventsOnDay(t0);
-  const tasks = state.tasks.filter((t) => { const d = taskDue(t); return d && d <= t0 && visibleTask(t); });
+  const tasks = openFirst(state.tasks.filter((t) => {
+    if (!visibleTask(t)) return false;
+    const d = taskDue(t);
+    if (isDone(t)) return (d && +d === +t0) || doneOn(t, t0);
+    return d && d <= t0;
+  }));
   return '<div class="view-grid today-grid">'
     + group('Eventos', evs.length ? evs.map((e) => eventHtml(e, t0)).join('') : empty(`${icon('coffee', 16)} Nada marcado para hoje.`), evs.length)
-    + group('Tarefas', tasks.length ? tasks.map((t) => taskHtml(t, taskDue(t) < t0)).join('') : empty(`${icon('party-popper', 16)} Sem tarefas para hoje.`), tasks.length) + '</div>';
+    + group('Tarefas', tasks.length ? tasks.map((t) => taskHtml(t, !!taskDue(t) && taskDue(t) < t0 && !isDone(t))).join('') : empty(`${icon('party-popper', 16)} Sem tarefas para hoje.`), tasks.length) + '</div>';
 }
 
 function renderWeek() {
@@ -599,7 +611,7 @@ function renderWeek() {
   for (let i = 0; i < DAYS; i++) {
     const day = addDays(t0, i);
     const evs = eventsOnDay(day);
-    const tasks = state.tasks.filter((t) => { const d = taskDue(t); return d && +d === +day && visibleTask(t); });
+    const tasks = openFirst(state.tasks.filter((t) => { const d = taskDue(t); return d && +d === +day && visibleTask(t); }));
     const inner = evs.map((e) => eventHtml(e, day)).join('') + tasks.map((t) => taskHtml(t, false)).join('');
     html += `<section class="group day-col${i === 0 ? ' is-today' : ''}"><h3>${dayName(day)}</h3>${inner || empty('Livre')}</section>`;
   }
@@ -608,15 +620,17 @@ function renderWeek() {
 
 function renderTasks() {
   const t0 = today();
-  const list = state.tasks.filter(visibleTask);
+  const all = state.tasks.filter(visibleTask);
+  const list = all.filter((t) => !isDone(t));
+  const finished = all.filter(isDone).sort((a, b) => (b.completed || '').localeCompare(a.completed || ''));
   const late = [], now = [], next = [], none = [];
   for (const t of list) {
     const d = taskDue(t);
     if (!d) none.push(t); else if (d < t0) late.push(t); else if (+d === +t0) now.push(t); else next.push(t);
   }
-  if (!list.length) return empty(state.group ? 'Sem tarefas neste grupo.' : `${icon('party-popper', 16)} Não tens tarefas por fazer.`);
+  if (!all.length) return empty(state.group ? 'Sem tarefas neste grupo.' : `${icon('party-popper', 16)} Não tens tarefas por fazer.`);
   const g = (title, items, due) => items.length ? group(title, items.map((t) => taskHtml(t, due)).join(''), items.length) : '';
-  return `<div class="view-grid tasks-grid">${g('Atrasadas', late, true) + g('Hoje', now, false) + g('Próximas', next, true) + g('Sem data', none, false)}</div>`;
+  return `<div class="view-grid tasks-grid">${g('Atrasadas', late, true) + g('Hoje', now, false) + g('Próximas', next, true) + g('Sem data', none, false) + (list.length ? '' : empty(`${icon('party-popper', 16)} Tudo feito!`)) + g('Concluídas (14 dias)', finished, false)}</div>`;
 }
 
 function groupChips(current, attr, withNew = true) {
@@ -871,7 +885,10 @@ function taskDetailHtml(t) {
     <p class="d-when">${due ? esc(longDate(due)) : 'Sem data'}${m.time ? ` · ${m.time}` : ''}</p>
     ${due && due < today() ? '<p class="d-time"><span class="pill late">Atrasada</span></p>' : ''}
   </div>
-  <button type="button" class="d-btn primary" id="d-complete">${icon('check', 18)}Marcar como feita</button>
+  ${isDone(t)
+    ? `<p class="d-meta">${icon('check-check', 15)}Concluída ${t.completed ? esc(dayName(new Date(t.completed)).toLowerCase()) : ''}</p>
+       <button type="button" class="d-btn" id="d-complete">${icon('rotate-ccw', 18)}Reabrir tarefa</button>`
+    : `<button type="button" class="d-btn primary" id="d-complete">${icon('check', 18)}Marcar como feita</button>`}
   <section class="d-card"><h3>Grupo</h3><div class="chips">${groupChips(m.group, 'settaskgroup')}</div></section>
   ${taskPageCard(t)}
   ${backlinksHtml('t', t.id, 'Mencionada em')}
@@ -929,8 +946,7 @@ async function onDetailClick(ev) {
         await patchTask(t, { notes: buildTaskNotes(m) });
         renderDetail(); render();
       } else if (el.id === 'd-complete') {
-        closeDetail();
-        completeTask(t.id);
+        toggleTask(t.id);
       }
     }
   } catch (err) { fail(err); }
@@ -1370,9 +1386,10 @@ function mentionChip(kind, rawId, title) {
   const id = decodeURIComponent(rawId);
   const item = kind === 't' ? findTask(id) : findEvent(id);
   const label = item ? (kind === 't' ? item.title : item.summary || title) : title;
-  const ic = item ? (kind === 't' ? 'square-check' : 'calendar') : (kind === 't' ? 'check-check' : 'calendar');
-  const tip = item ? '' : (kind === 't' ? ' title="Tarefa concluída"' : ' title="Evento passado ou apagado"');
-  return `<button type="button" class="mention${item ? '' : ' done'}"${tip} data-mention="${kind}" data-mid="${esc(id)}">${icon(ic, 14)}${esc(label)}</button>`;
+  const live = item && !(kind === 't' && isDone(item));
+  const ic = live ? (kind === 't' ? 'square-check' : 'calendar') : (kind === 't' ? 'check-check' : 'calendar');
+  const tip = live ? '' : (kind === 't' ? ' title="Tarefa concluída"' : ' title="Evento passado ou apagado"');
+  return `<button type="button" class="mention${live ? '' : ' done'}"${tip} data-mention="${kind}" data-mid="${esc(id)}">${icon(ic, 14)}${esc(label)}</button>`;
 }
 function mdInline(s) {
   const tokens = [];
@@ -1392,7 +1409,7 @@ function renderMd(src, interactive = true) {
     if ((m = line.match(/^\s*[-*] \[( |x|X)\] ?(.*)$/))) {
       if (!list) { out.push('<ul>'); list = true; }
       const mIds = [...m[2].matchAll(/@\[[^\]\n]+\]\(t:([^)\s]+)\)/g)].map((x) => decodeURIComponent(x[1]));
-      const done = m[1] !== ' ' || (mIds.length > 0 && mIds.every((id) => !findTask(id)));
+      const done = m[1] !== ' ' || (mIds.length > 0 && mIds.every((id) => !findTask(id) || isDone(findTask(id))));
       out.push(`<li class="todo${done ? ' done' : ''}"><button type="button" class="cb" ${interactive ? `data-line="${i}"` : 'disabled'} aria-label="Marcar">${icon('check', 13)}</button><span>${mdInline(m[2])}</span></li>`);
     } else if ((m = line.match(/^\s*[-*] (.*)$/))) {
       if (!list) { out.push('<ul>'); list = true; }
@@ -1478,7 +1495,7 @@ function renderPage() {
   let items = '';
   if (pg.key.startsWith('group:')) {
     const name = pg.key.slice(6);
-    const tasks = state.tasks.filter((t) => taskMeta(t).group === name);
+    const tasks = openFirst(state.tasks.filter((t) => taskMeta(t).group === name));
     const evs = state.events.filter((e) => evMeta(e).group === name);
     items = group('Tarefas do grupo', tasks.length ? tasks.map((t) => taskHtml(t)).join('') : empty('Nenhuma tarefa neste grupo.'), tasks.length)
       + (evs.length ? group('Próximos eventos', evs.map((e) => eventHtml(e, evStart(e))).join(''), evs.length) : '');
@@ -1501,7 +1518,8 @@ function lineClass(line) {
 function chipEl(kind, id, title) {
   const item = kind === 't' ? findTask(id) : findEvent(id);
   const label = item ? (kind === 't' ? item.title : item.summary || title) : title;
-  return `<span class="mention${item ? '' : ' done'}" contenteditable="false" data-k="${kind}" data-id="${esc(id)}" data-title="${esc(label)}">${icon(item ? (kind === 't' ? 'square-check' : 'calendar') : (kind === 't' ? 'check-check' : 'calendar'), 14)}${esc(label)}</span>`;
+  const live = item && !(kind === 't' && isDone(item));
+  return `<span class="mention${live ? '' : ' done'}" contenteditable="false" data-k="${kind}" data-id="${esc(id)}" data-title="${esc(label)}">${icon(live ? (kind === 't' ? 'square-check' : 'calendar') : (kind === 't' ? 'check-check' : 'calendar'), 14)}${esc(label)}</span>`;
 }
 function mdToEditorHtml(src) {
   return src.split('\n').map((line) => {
@@ -1609,7 +1627,7 @@ function hideMentionBox() {
 function mentionCandidates(q, groupName) {
   const n = deaccent(q);
   const items = [
-    ...state.tasks.map((t) => ({ kind: 't', id: t.id, title: t.title, group: taskMeta(t).group, sub: t.due ? dayName(taskDue(t)) : 'Tarefa' })),
+    ...state.tasks.filter((t) => !isDone(t)).map((t) => ({ kind: 't', id: t.id, title: t.title, group: taskMeta(t).group, sub: t.due ? dayName(taskDue(t)) : 'Tarefa' })),
     ...state.events.map((e) => ({ kind: 'e', id: evKey(e), title: e.summary || '(sem título)', group: evMeta(e).group, sub: `${dayName(evStart(e))}${e.start.dateTime ? ' ' + hm(evStart(e)) : ''}` })),
   ].filter((x) => !n || deaccent(x.title).includes(n));
   items.sort((a, b) => (b.group === groupName) - (a.group === groupName));
@@ -1734,7 +1752,7 @@ function onPageViewClick(e) {
 function openMention(kind, id) {
   if (kind === 't') {
     if (findTask(id)) openDetail('task', id);
-    else toast('Esta tarefa já foi concluída ou apagada.');
+    else toast('Esta tarefa foi apagada ou concluída há mais de 14 dias.');
   } else if (findEvent(id)) openDetail('event', id);
   else toast('Este evento já passou, foi apagado ou é para daqui a mais de 7 dias.');
 }
@@ -1794,7 +1812,7 @@ function init() {
 
   $('#content').addEventListener('click', (e) => {
     const done = e.target.closest('[data-task]');
-    if (done) { done.classList.add('done'); setTimeout(() => completeTask(done.dataset.task), 220); return; }
+    if (done) { done.classList.toggle('done'); setTimeout(() => toggleTask(done.dataset.task), 200); return; }
     const evb = e.target.closest('[data-ev]');
     if (evb) { openDetail('event', evb.dataset.ev); return; }
     const tb = e.target.closest('[data-task-open]');
@@ -1836,7 +1854,7 @@ function init() {
   });
   $('#page-items').addEventListener('click', (e) => {
     const done = e.target.closest('[data-task]');
-    if (done) { done.classList.add('done'); setTimeout(() => completeTask(done.dataset.task), 220); return; }
+    if (done) { done.classList.toggle('done'); setTimeout(() => toggleTask(done.dataset.task), 200); return; }
     const evb = e.target.closest('[data-ev]');
     if (evb) { openDetail('event', evb.dataset.ev); return; }
     const tb = e.target.closest('[data-task-open]');

@@ -605,6 +605,8 @@ body.noscroll { overflow: hidden; }
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
 
-/* tarefa a sair da lista depois de concluída */
-.item.leaving { animation: leave 0.28s var(--ease-io) forwards; pointer-events: none; }
-@keyframes leave { to { opacity: 0; transform: translateX(24px) scale(0.98); height: 0; margin: 0; padding-top: 0; padding-bottom: 0; } }
+/* tarefas concluídas: continuam visíveis, riscadas */
+.item.is-done { background: color-mix(in srgb, var(--card) 70%, transparent); box-shadow: none; border: 1px dashed var(--line); }
+.item.is-done .title { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent); }
+.item.is-done .meta { opacity: 0.7; }
+.item .title { transition: color 0.3s; }
