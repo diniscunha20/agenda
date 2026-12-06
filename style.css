@@ -757,3 +757,8 @@ body::after {
 .ctx-menu button:hover, .ctx-menu button:focus-visible { background: var(--card-2); outline: none; }
 .ctx-menu button .ic { color: var(--muted); }
 .ctx-menu button.danger-text .ic { color: var(--late); }
+
+/* toque longo: sem seleção de texto nem menu do sistema, com progresso visível */
+.item, .item * { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.item { touch-action: manipulation; }
+.item.pressing { transform: scale(0.965); transition: transform 0.42s cubic-bezier(0.3, 0, 0.2, 1), box-shadow 0.42s; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }

@@ -390,6 +390,7 @@ function onToken(resp) {
   store.set('auth', { token: state.token, expires: state.expires, scope: resp.scope || '' });
   store.set('authed', true);
   showApp();
+  if (pendingRetry) { const f = pendingRetry; pendingRetry = null; setTimeout(f, 50); }
   if (state.page) renderPage();
   loadAll();
 }
@@ -401,6 +402,22 @@ function login() {
 }
 
 function tokenValid() { return state.token && Date.now() < state.expires; }
+
+// Se a ligação ao Google expirou, renova-a já (tem de ser dentro do toque do utilizador)
+// e repete a ação assim que houver sessão. Devolve true se se pode avançar já.
+let pendingRetry = null;
+function ensureAuth(retry) {
+  if (tokenValid()) return true;
+  pendingRetry = retry;
+  if (tokenClient) {
+    toast('A renovar a ligação ao Google…');
+    tokenClient.requestAccessToken({ prompt: '' });
+  } else {
+    needLogin();
+    toast('Toca em Continuar para voltar a ligar ao Google.');
+  }
+  return false;
+}
 
 function needLogin() {
   const again = store.get('authed');
@@ -530,12 +547,7 @@ function refreshAllViews() {
 }
 
 async function toggleTask(id, forceDone) {
-  if (!tokenValid()) {
-    needLogin();
-    refreshAllViews();
-    toast('A sessão do Google expirou. Toca em Continuar e volta a tentar.');
-    return;
-  }
+  if (!ensureAuth(() => toggleTask(id, forceDone))) { refreshAllViews(); return; }
   const t = state.tasks.find((x) => x.id === id);
   if (!t) return;
   const done = forceDone !== undefined ? forceDone : !isDone(t);
@@ -1186,6 +1198,7 @@ function onDetailInput(ev) {
 
 // Apaga um evento ou tarefa (com confirmação). Devolve true se apagou.
 async function deleteItem(kind, key) {
+  if (!ensureAuth(() => deleteItem(kind, key).then((ok) => { if (ok) { if (state.detail) closeDetail(); refreshAllViews(); } }))) return false;
   try {
     if (kind === 'event') {
       const e = findEvent(key);
@@ -1243,7 +1256,7 @@ function openCtxMenu(row, x, y) {
   const menu = $('#ctx-menu');
   menu.innerHTML = `<div class="ctx-title">${esc(kind === 'task' ? item.title : (item.summary || '(sem título)'))}</div>`
     + acts.map(([a, ic, l]) => `<button type="button" role="menuitem" data-act="${a}" class="${a === 'delete' ? 'danger-text' : ''}">${icon(ic, 17)}<span>${l}</span></button>`).join('');
-  ctxOpen = { kind, key, row };
+  ctxOpen = { kind, key, row, at: Date.now() };
   row.classList.add('ctx-on');
   menu.classList.remove('hidden');
   $('#ctx-scrim').classList.remove('hidden');
@@ -1288,32 +1301,49 @@ async function onCtxAction(e) {
 }
 
 function setupLongPress(container) {
-  let timer = null, start = null;
-  const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
-  container.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    const row = e.target.closest(ITEM_SEL);
-    if (!row) return;
-    start = { x: e.clientX, y: e.clientY };
+  const HOLD = 420;
+  let timer = null, start = null, row = null;
+  const cancel = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (row) { row.classList.remove('pressing'); row = null; }
+  };
+  const begin = (r, x, y) => {
     cancel();
+    row = r; start = { x, y };
+    r.classList.add('pressing');
     timer = setTimeout(() => {
       timer = null;
+      const target = row;
+      row = null;
+      if (!target) return;
+      target.classList.remove('pressing');
       swallowClick = true;
-      setTimeout(() => { swallowClick = false; }, 700);
+      setTimeout(() => { swallowClick = false; }, 900);
       if (navigator.vibrate) navigator.vibrate(12);
-      openCtxMenu(row, start.x, start.y);
-    }, 450);
-  });
-  container.addEventListener('pointermove', (e) => {
-    if (timer && start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) cancel();
-  });
-  ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => container.addEventListener(ev, cancel));
+      openCtxMenu(target, start.x, start.y);
+    }, HOLD);
+  };
+  // Toque (telemóvel): eventos de toque, que o iPhone não cancela a meio do gesto
+  container.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) { cancel(); return; }
+    const r = e.target.closest(ITEM_SEL);
+    if (!r) return;
+    begin(r, e.touches[0].clientX, e.touches[0].clientY);
+  }, { passive: true });
+  container.addEventListener('touchmove', (e) => {
+    if (!timer || !start) return;
+    const t = e.touches[0];
+    if (Math.hypot(t.clientX - start.x, t.clientY - start.y) > 10) cancel();
+  }, { passive: true });
+  container.addEventListener('touchend', cancel, { passive: true });
+  container.addEventListener('touchcancel', cancel, { passive: true });
+  // Rato (PC): botão direito
   container.addEventListener('contextmenu', (e) => {
-    const row = e.target.closest(ITEM_SEL);
-    if (!row) return;
+    const r = e.target.closest(ITEM_SEL);
+    if (!r) return;
     e.preventDefault();
     cancel();
-    openCtxMenu(row, e.clientX, e.clientY);
+    openCtxMenu(r, e.clientX, e.clientY);
   });
 }
 
@@ -1542,6 +1572,7 @@ function toggleTimes() {
 
 async function onSubmit(ev) {
   ev.preventDefault();
+  if (!ensureAuth(() => { if ($('#sheet').open) $('#add-form').requestSubmit(); })) return;
   const f = $('#add-form');
   const q = quick.result && !quick.ignored ? quick.result : null;
   const title = q ? q.title : f.title.value.trim();
@@ -1609,7 +1640,7 @@ async function onSubmit(ev) {
     render();
     renderDetail();
   } catch (err) {
-    if (err.message === 'auth') $('#sheet').close();
+    if (err.message === 'auth') ensureAuth(() => { if ($('#sheet').open) $('#add-form').requestSubmit(); });
     else toast('Erro: ' + err.message);
   } finally {
     btn.disabled = false;
@@ -2156,6 +2187,7 @@ function init() {
     const input = f.qa;
     const text = input.value.trim();
     if (!text) return;
+    if (!ensureAuth(() => f.requestSubmit())) return;
     input.disabled = true;
     try {
       const { due } = await quickAddTask(f.dataset.qa, text);
@@ -2212,11 +2244,18 @@ function init() {
     if (swallowClick && !e.target.closest('#ctx-menu')) { e.preventDefault(); e.stopPropagation(); swallowClick = false; }
   }, true);
   $('#ctx-menu').addEventListener('click', onCtxAction);
-  $('#ctx-scrim').addEventListener('pointerdown', (e) => { e.preventDefault(); closeCtxMenu(); });
+  $('#ctx-scrim').addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (ctxOpen && Date.now() - ctxOpen.at < 350) return; // o dedo que abriu o menu ainda está a sair
+    closeCtxMenu();
+  });
   $('#ctx-scrim').addEventListener('contextmenu', (e) => { e.preventDefault(); closeCtxMenu(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCtxMenu(); });
-  window.addEventListener('scroll', closeCtxMenu, { passive: true });
-  window.addEventListener('resize', closeCtxMenu);
+  let ctxScrollY = 0;
+  window.addEventListener('scroll', () => {
+    if (!ctxOpen) { ctxScrollY = scrollY; return; }
+    if (Math.abs(scrollY - ctxScrollY) > 24) closeCtxMenu();
+  }, { passive: true });
   $('#detail-back').addEventListener('click', closeDetail);
   $('#detail-edit').addEventListener('click', editCurrent);
   $('#detail-delete').addEventListener('click', deleteCurrent);
