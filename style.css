@@ -459,7 +459,8 @@ body.noscroll { overflow: hidden; }
 }
 .mention .ic { display: inline-block; }
 .mention:hover { filter: brightness(0.97); }
-.mention.gone { color: var(--muted); background: var(--card-2); text-decoration: line-through; }
+.mention.done { color: var(--muted); background: var(--card-2); }
+.mention.done .ic { color: var(--ok); }
 .md-toolbar {
   display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 10px; scrollbar-width: none;
   position: sticky; top: calc(64px + var(--safe-t)); z-index: 2;
@@ -603,3 +604,7 @@ body.noscroll { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* tarefa a sair da lista depois de concluída */
+.item.leaving { animation: leave 0.28s var(--ease-io) forwards; pointer-events: none; }
+@keyframes leave { to { opacity: 0; transform: translateX(24px) scale(0.98); height: 0; margin: 0; padding-top: 0; padding-bottom: 0; } }

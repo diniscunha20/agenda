@@ -461,7 +461,7 @@ async function loadEvents() {
 async function loadTasks() {
   const params = new URLSearchParams({ showCompleted: 'false', showHidden: 'false', maxResults: '100' });
   const d = await api(`${TASKS}/lists/@default/tasks?${params}`);
-  state.tasks = (d.items || []).filter((t) => t.title && t.status !== 'completed').sort((a, b) => {
+  state.tasks = (d.items || []).filter((t) => t.title && t.status !== 'completed' && !isRecentlyDone(t.id)).sort((a, b) => {
     const da = taskDue(a), db = taskDue(b);
     if (da && db) return da - db;
     if (da) return -1;
@@ -491,21 +491,49 @@ async function loadAll() {
   loadPages();
 }
 
+// Tarefas concluídas há pouco: ficam escondidas mesmo que chegue uma lista antiga do servidor.
+const recentlyDone = new Map(); // id -> momento
+const isRecentlyDone = (id) => { const at = recentlyDone.get(id); return at && Date.now() - at < 120000; };
+
+function refreshAllViews() {
+  for (const fn of [render, renderPage, renderDetail]) {
+    try { fn(); } catch (err) { console.error(err); }
+  }
+}
+
+function animateOut(id) {
+  document.querySelectorAll(`[data-task="${CSS.escape(id)}"]`).forEach((b) => {
+    const row = b.closest('.item');
+    if (row && !row.classList.contains('leaving')) row.classList.add('leaving');
+  });
+}
+
 async function completeTask(id) {
+  if (!tokenValid()) {
+    document.querySelectorAll('button.check.done').forEach((b) => b.classList.remove('done'));
+    needLogin();
+    toast('A sessão do Google expirou. Toca em Continuar e volta a marcar a tarefa.');
+    return;
+  }
   const t = state.tasks.find((x) => x.id === id);
-  if (!t) return;
+  recentlyDone.set(id, Date.now());
+  // O pedido sai logo, antes de mexer no ecrã, para nada o poder impedir.
+  const req = api(`${TASKS}/lists/@default/tasks/${enc(id)}`, {
+    method: 'PATCH', body: JSON.stringify({ status: 'completed' }),
+  });
+  animateOut(id);
   state.tasks = state.tasks.filter((x) => x.id !== id);
-  render();
+  setTimeout(refreshAllViews, 280);
   try {
-    await api(`${TASKS}/lists/@default/tasks/${enc(id)}`, {
-      method: 'PATCH', body: JSON.stringify({ status: 'completed' }),
-    });
+    await req;
     saveCache();
-    toast('Tarefa concluída ✓');
+    toast(`Tarefa concluída ✓`);
   } catch (err) {
-    state.tasks.push(t);
-    render();
-    fail(err);
+    recentlyDone.delete(id);
+    if (t && !state.tasks.some((x) => x.id === id)) state.tasks.push(t);
+    refreshAllViews();
+    if (err.message === 'auth') toast('A sessão do Google expirou. Toca em Continuar e volta a marcar a tarefa.');
+    else toast('Não foi possível concluir a tarefa: ' + err.message);
   }
 }
 
@@ -1342,7 +1370,9 @@ function mentionChip(kind, rawId, title) {
   const id = decodeURIComponent(rawId);
   const item = kind === 't' ? findTask(id) : findEvent(id);
   const label = item ? (kind === 't' ? item.title : item.summary || title) : title;
-  return `<button type="button" class="mention${item ? '' : ' gone'}" data-mention="${kind}" data-mid="${esc(id)}">${icon(kind === 't' ? 'square-check' : 'calendar', 14)}${esc(label)}</button>`;
+  const ic = item ? (kind === 't' ? 'square-check' : 'calendar') : (kind === 't' ? 'check-check' : 'calendar');
+  const tip = item ? '' : (kind === 't' ? ' title="Tarefa concluída"' : ' title="Evento passado ou apagado"');
+  return `<button type="button" class="mention${item ? '' : ' done'}"${tip} data-mention="${kind}" data-mid="${esc(id)}">${icon(ic, 14)}${esc(label)}</button>`;
 }
 function mdInline(s) {
   const tokens = [];
@@ -1361,7 +1391,8 @@ function renderMd(src, interactive = true) {
     let m;
     if ((m = line.match(/^\s*[-*] \[( |x|X)\] ?(.*)$/))) {
       if (!list) { out.push('<ul>'); list = true; }
-      const done = m[1] !== ' ';
+      const mIds = [...m[2].matchAll(/@\[[^\]\n]+\]\(t:([^)\s]+)\)/g)].map((x) => decodeURIComponent(x[1]));
+      const done = m[1] !== ' ' || (mIds.length > 0 && mIds.every((id) => !findTask(id)));
       out.push(`<li class="todo${done ? ' done' : ''}"><button type="button" class="cb" ${interactive ? `data-line="${i}"` : 'disabled'} aria-label="Marcar">${icon('check', 13)}</button><span>${mdInline(m[2])}</span></li>`);
     } else if ((m = line.match(/^\s*[-*] (.*)$/))) {
       if (!list) { out.push('<ul>'); list = true; }
@@ -1470,7 +1501,7 @@ function lineClass(line) {
 function chipEl(kind, id, title) {
   const item = kind === 't' ? findTask(id) : findEvent(id);
   const label = item ? (kind === 't' ? item.title : item.summary || title) : title;
-  return `<span class="mention${item ? '' : ' gone'}" contenteditable="false" data-k="${kind}" data-id="${esc(id)}" data-title="${esc(label)}">${icon(kind === 't' ? 'square-check' : 'calendar', 14)}${esc(label)}</span>`;
+  return `<span class="mention${item ? '' : ' done'}" contenteditable="false" data-k="${kind}" data-id="${esc(id)}" data-title="${esc(label)}">${icon(item ? (kind === 't' ? 'square-check' : 'calendar') : (kind === 't' ? 'check-check' : 'calendar'), 14)}${esc(label)}</span>`;
 }
 function mdToEditorHtml(src) {
   return src.split('\n').map((line) => {
@@ -1763,7 +1794,7 @@ function init() {
 
   $('#content').addEventListener('click', (e) => {
     const done = e.target.closest('[data-task]');
-    if (done) { done.classList.add('done'); setTimeout(() => completeTask(done.dataset.task), 250); return; }
+    if (done) { done.classList.add('done'); setTimeout(() => completeTask(done.dataset.task), 220); return; }
     const evb = e.target.closest('[data-ev]');
     if (evb) { openDetail('event', evb.dataset.ev); return; }
     const tb = e.target.closest('[data-task-open]');
@@ -1805,7 +1836,7 @@ function init() {
   });
   $('#page-items').addEventListener('click', (e) => {
     const done = e.target.closest('[data-task]');
-    if (done) { done.classList.add('done'); setTimeout(() => { completeTask(done.dataset.task); renderPage(); }, 250); return; }
+    if (done) { done.classList.add('done'); setTimeout(() => completeTask(done.dataset.task), 220); return; }
     const evb = e.target.closest('[data-ev]');
     if (evb) { openDetail('event', evb.dataset.ev); return; }
     const tb = e.target.closest('[data-task-open]');

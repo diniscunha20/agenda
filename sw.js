@@ -1,4 +1,4 @@
-const CACHE = 'agenda-v8';
+const CACHE = 'agenda-v9';
 const ASSETS = [
   './', 'index.html', 'style.css', 'app.js', 'config.js', 'theme.js', 'icons.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
