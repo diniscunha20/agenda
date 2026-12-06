@@ -321,7 +321,8 @@ async function patchTask(t, body) {
 let toastTimer;
 function toast(msg) {
   const t = $('#toast');
-  t.textContent = msg;
+  const ok = /✓\s*$/.test(msg);
+  t.innerHTML = (ok ? icon('circle-check', 18) : '') + `<span>${esc(msg.replace(/\s*✓\s*$/, ''))}</span>`;
   t.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
@@ -535,7 +536,7 @@ function eventHtml(ev, day) {
     <span class="time">${time}</span>
     <span class="body"><span class="title">${esc(ev.summary || '(sem título)')}</span>
     ${g || sub ? `<span class="meta">${tagHtml(g)}${sub}</span>` : ''}</span>
-    <span class="chev">›</span>
+    <span class="chev">${icon('chevron-right', 18)}</span>
   </button>`;
 }
 
@@ -543,9 +544,9 @@ function taskHtml(t, showDue = true) {
   const m = taskMeta(t);
   const due = taskDue(t);
   const overdue = due && due < today();
-  const sub = [m.time ? `🕒 ${m.time}` : '', m.notes ? esc(m.notes.split('\n')[0]) : ''].filter(Boolean).join(' · ');
+  const sub = [m.time ? `${icon('clock', 13)}${m.time}` : '', m.notes ? esc(m.notes.split('\n')[0]) : ''].filter(Boolean).join(' · ');
   return `<div class="item task">
-    <button type="button" class="check" data-task="${esc(t.id)}" aria-label="Concluir ${esc(t.title)}"></button>
+    <button type="button" class="check" data-task="${esc(t.id)}" aria-label="Concluir ${esc(t.title)}">${icon('check', 14)}</button>
     <button type="button" class="body open" data-task-open="${esc(t.id)}"><span class="title">${esc(t.title)}</span>
     ${m.group || sub ? `<span class="meta">${tagHtml(m.group)}${sub}</span>` : ''}</button>
     ${showDue && due ? `<span class="due ${overdue ? 'late' : ''}">${esc(dayName(due))}</span>` : ''}
@@ -559,8 +560,9 @@ function renderToday() {
   const t0 = today();
   const evs = eventsOnDay(t0);
   const tasks = state.tasks.filter((t) => { const d = taskDue(t); return d && d <= t0 && visibleTask(t); });
-  return group('Eventos', evs.length ? evs.map((e) => eventHtml(e, t0)).join('') : empty('Nada marcado para hoje.'), evs.length)
-    + group('Tarefas', tasks.length ? tasks.map((t) => taskHtml(t, taskDue(t) < t0)).join('') : empty('Sem tarefas para hoje. 🎉'), tasks.length);
+  return '<div class="view-grid today-grid">'
+    + group('Eventos', evs.length ? evs.map((e) => eventHtml(e, t0)).join('') : empty(`${icon('coffee', 16)} Nada marcado para hoje.`), evs.length)
+    + group('Tarefas', tasks.length ? tasks.map((t) => taskHtml(t, taskDue(t) < t0)).join('') : empty(`${icon('party-popper', 16)} Sem tarefas para hoje.`), tasks.length) + '</div>';
 }
 
 function renderWeek() {
@@ -571,9 +573,9 @@ function renderWeek() {
     const evs = eventsOnDay(day);
     const tasks = state.tasks.filter((t) => { const d = taskDue(t); return d && +d === +day && visibleTask(t); });
     const inner = evs.map((e) => eventHtml(e, day)).join('') + tasks.map((t) => taskHtml(t, false)).join('');
-    html += group(dayName(day), inner || empty('Livre'), null);
+    html += `<section class="group day-col${i === 0 ? ' is-today' : ''}"><h3>${dayName(day)}</h3>${inner || empty('Livre')}</section>`;
   }
-  return html;
+  return `<div class="view-grid week-grid">${html}</div>`;
 }
 
 function renderTasks() {
@@ -584,15 +586,15 @@ function renderTasks() {
     const d = taskDue(t);
     if (!d) none.push(t); else if (d < t0) late.push(t); else if (+d === +t0) now.push(t); else next.push(t);
   }
-  if (!list.length) return empty(state.group ? 'Sem tarefas neste grupo.' : 'Não tens tarefas por fazer. 🎉');
+  if (!list.length) return empty(state.group ? 'Sem tarefas neste grupo.' : `${icon('party-popper', 16)} Não tens tarefas por fazer.`);
   const g = (title, items, due) => items.length ? group(title, items.map((t) => taskHtml(t, due)).join(''), items.length) : '';
-  return g('Atrasadas', late, true) + g('Hoje', now, false) + g('Próximas', next, true) + g('Sem data', none, false);
+  return `<div class="view-grid tasks-grid">${g('Atrasadas', late, true) + g('Hoje', now, false) + g('Próximas', next, true) + g('Sem data', none, false)}</div>`;
 }
 
 function groupChips(current, attr, withNew = true) {
   return allGroupNames().map((n) =>
     `<button type="button" class="chip${current === n ? ' on' : ''}" data-${attr}="${esc(n)}" style="--c:${safeColor(groupColor(n))}"><i></i>${esc(n)}</button>`).join('')
-    + (withNew ? '<button type="button" class="chip ghost-chip" data-manage>＋ Novo grupo</button>' : '');
+    + (withNew ? `<button type="button" class="chip ghost-chip" data-manage>${icon('plus', 14)}Novo grupo</button>` : '');
 }
 
 function renderGroupBar() {
@@ -602,17 +604,119 @@ function renderGroupBar() {
   if (state.group && !names.includes(state.group)) state.group = null;
   bar.innerHTML = `<button type="button" class="chip${!state.group ? ' on' : ''}" data-filter="">Todos</button>`
     + groupChips(state.group, 'filter', false)
-    + `<button type="button" class="chip ghost-chip" data-manage>${names.length ? 'Gerir grupos' : '＋ Criar grupo'}</button>`;
+    + `<button type="button" class="chip ghost-chip" data-manage>${names.length ? icon('settings', 14) + 'Gerir grupos' : icon('plus', 14) + 'Criar grupo'}</button>`;
 }
 
-function render() {
+const VIEW_ORDER = ['today', 'week', 'tasks'];
+function render(anim) {
   const titles = { today: 'Hoje', week: 'Próximos 7 dias', tasks: 'Tarefas' };
-  $('#view-title').textContent = titles[state.view];
-  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
+  $('#view-title').textContent = state.group ? `${titles[state.view]} · ${state.group}` : titles[state.view];
+  document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
+  moveIndicator();
   renderGroupBar();
+  renderSideGroups();
   if (!state.loaded) return;
   const fn = { today: renderToday, week: renderWeek, tasks: renderTasks }[state.view];
-  $('#content').innerHTML = (state.group ? groupPageCard(state.group) : '') + fn();
+  const c = $('#content');
+  c.innerHTML = (state.group ? groupPageCard(state.group) : '') + fn();
+  if (anim) { c.classList.remove('slide-l', 'slide-r', 'fade'); void c.offsetWidth; c.classList.add(anim); }
+}
+
+function switchView(view) {
+  if (view === state.view) return;
+  const dir = VIEW_ORDER.indexOf(view) > VIEW_ORDER.indexOf(state.view) ? 'slide-l' : 'slide-r';
+  state.view = view;
+  render(dir);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function moveIndicator() {
+  const b = document.querySelector('.tabs button.active');
+  const ind = document.querySelector('.tab-ind');
+  if (!b || !ind || !b.offsetWidth) return;
+  ind.style.width = `${b.offsetWidth}px`;
+  ind.style.transform = `translateX(${b.offsetLeft}px)`;
+}
+
+function renderSideGroups() {
+  const box = $('#side-groups');
+  if (!box) return;
+  const names = state.loaded ? allGroupNames() : [];
+  box.innerHTML = `<button type="button" class="side-group${!state.group ? ' on' : ''}" data-filter="">${icon('inbox', 17)}<span>Todos</span></button>`
+    + names.map((n) => `<button type="button" class="side-group${state.group === n ? ' on' : ''}" data-filter="${esc(n)}" style="--c:${safeColor(groupColor(n))}"><i></i><span>${esc(n)}</span><small>${groupUses(n) || ''}</small></button>`).join('')
+    + `<button type="button" class="side-group manage" data-manage>${icon(names.length ? 'settings' : 'plus', 16)}<span>${names.length ? 'Gerir grupos' : 'Criar grupo'}</span></button>`;
+}
+
+/* ---------- personalizar (tema e fundos) ---------- */
+function renderSettings() {
+  const t = Theme.get();
+  const modes = [['auto', 'monitor', 'Automático'], ['light', 'sun', 'Claro'], ['dark', 'moon', 'Escuro']];
+  const accentKnown = Theme.ACCENTS.some(([c]) => c === t.accent);
+  const alpha = Math.max(0.12, Theme.alphaFor(t));
+  $('#settings-body').innerHTML = `
+    <section class="set-sec"><h3>Aparência</h3>
+      <div class="seg">${modes.map(([m, ic, l]) => `<button type="button" data-mode="${m}" class="${t.mode === m ? 'active' : ''}">${icon(ic, 16)}${l}</button>`).join('')}</div>
+    </section>
+    <section class="set-sec"><h3>Cor de destaque</h3>
+      <div class="swatches">
+        ${Theme.ACCENTS.map(([c, n]) => `<button type="button" data-accent="${c}" class="${t.accent === c ? 'on' : ''}" style="background:${c}" title="${n}" aria-label="${n}"></button>`).join('')}
+        <label class="swatch custom${accentKnown ? '' : ' on'}" title="Outra cor">${icon('palette', 15)}<input type="color" id="accent-custom" value="${esc(t.accent)}"></label>
+      </div>
+    </section>
+    <section class="set-sec"><h3>Fundo</h3>
+      <div class="bg-grid">
+        ${Object.entries(Theme.PATTERNS).map(([id, p]) => `<button type="button" class="bg-tile${t.bg === id ? ' on' : ''}" data-bg="${id}"
+          style="background-image:${Theme.patternUrl(id, t.accent, alpha).replace(/"/g, '&quot;')}"><span>${p.name}</span></button>`).join('')}
+        <button type="button" class="bg-tile upload${t.bg === 'image' ? ' on' : ''}" data-bg-upload
+          ${t.image ? `style="background-image:url(&quot;${t.image}&quot;);background-size:cover"` : ''}>${t.image ? '' : icon('image', 22)}<span>${t.image ? 'A tua imagem' : 'Escolher imagem'}</span></button>
+      </div>
+      ${t.image ? '<button type="button" class="ghost small" data-bg-change>Trocar imagem</button>' : ''}
+    </section>
+    <section class="set-sec"><h3>Intensidade do fundo</h3>
+      <input type="range" id="bg-intensity" min="0" max="100" value="${t.intensity}" ${t.bg === 'none' ? 'disabled' : ''}>
+    </section>`;
+}
+
+function openSettings() {
+  renderSettings();
+  $('#settings-sheet').showModal();
+}
+
+function onSettingsClick(e) {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.mode) Theme.set({ mode: b.dataset.mode });
+  else if (b.dataset.accent) Theme.set({ accent: b.dataset.accent });
+  else if (b.dataset.bg) Theme.set({ bg: b.dataset.bg });
+  else if (b.dataset.bgChange !== undefined) { $('#bg-file').click(); return; }
+  else if (b.dataset.bgUpload !== undefined) {
+    if (Theme.get().image) Theme.set({ bg: 'image' });
+    else { $('#bg-file').click(); return; }
+  } else return;
+  renderSettings();
+}
+
+// Reduz a imagem escolhida para caber no armazenamento do browser.
+function onBgFile(e) {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const img = new Image();
+  const url = URL.createObjectURL(file);
+  img.onload = () => {
+    const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(img.width * k);
+    cv.height = Math.round(img.height * k);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    URL.revokeObjectURL(url);
+    let data = cv.toDataURL('image/jpeg', 0.8);
+    if (data.length > 1500000) data = cv.toDataURL('image/jpeg', 0.6);
+    Theme.set({ image: data, bg: 'image' });
+    renderSettings();
+  };
+  img.onerror = () => toast('Não foi possível abrir essa imagem.');
+  img.src = url;
 }
 
 /* ---------- página de detalhes ---------- */
@@ -632,15 +736,21 @@ function showPanel(id) {
     history.pushState({ panel: id }, '');
   }
   const el = $('#' + id);
+  clearTimeout(el._closeTimer);
+  el.classList.remove('closing');
   el.style.zIndex = String(30 + panels.indexOf(id));
   el.classList.remove('hidden');
+  $('#scrim').classList.add('show');
   el.scrollTop = 0;
   document.body.classList.add('noscroll');
 }
 function hideTopPanel() {
   const id = panels.pop();
   if (!id) return;
-  $('#' + id).classList.add('hidden');
+  const el = $('#' + id);
+  el.classList.add('closing');
+  el._closeTimer = setTimeout(() => { el.classList.add('hidden'); el.classList.remove('closing'); }, 230);
+  if (!panels.length) $('#scrim').classList.remove('show');
   if (id === 'detail') state.detail = null;
   if (id === 'page') onPageHidden();
   if (!panels.length) document.body.classList.remove('noscroll');
@@ -657,7 +767,7 @@ function hideDetail() {
 }
 function closeDetail() { hideDetail(); }
 
-const STATUS = { accepted: ['✓', 'Vai'], declined: ['✕', 'Não vai'], tentative: ['?', 'Talvez'], needsAction: ['•', 'Sem resposta'] };
+const STATUS = { accepted: ['check', 'Vai'], declined: ['x', 'Não vai'], tentative: ['circle-help', 'Talvez'], needsAction: ['clock', 'Sem resposta'] };
 
 function reminderText(e) {
   const r = e.reminders;
@@ -694,9 +804,9 @@ function eventDetailHtml(e) {
     <h2>${esc(e.summary || '(sem título)')}</h2>
     <p class="d-when">${esc(dateLine)}</p>
     <p class="d-time">${esc(timeLine)} <span class="pill">${esc(relTime(s, en))}</span></p>
-    ${e.recurringEventId ? '<p class="d-muted small">🔁 Evento recorrente</p>' : ''}
+    ${e.recurringEventId ? `<p class="d-meta">${icon('repeat', 14)}Evento recorrente</p>` : ''}
   </div>
-  ${video !== '#' ? `<a class="d-btn primary" href="${esc(video)}" target="_blank" rel="noopener">🎥 Entrar na videochamada</a>` : ''}
+  ${video !== '#' ? `<a class="d-btn primary" href="${esc(video)}" target="_blank" rel="noopener">${icon('video', 18)}Entrar na videochamada</a>` : ''}
   ${canRsvp ? `<section class="d-card"><h3>Vais?</h3><div class="seg rsvp">${[['accepted', 'Sim'], ['tentative', 'Talvez'], ['declined', 'Não']]
     .map(([v, l]) => `<button type="button" data-rsvp="${v}" class="${self.responseStatus === v ? 'active' : ''}">${l}</button>`).join('')}</div></section>` : ''}
   <section class="d-card"><h3>Grupo</h3><div class="chips">${groupChips(m.group, 'setgroup')}</div></section>
@@ -706,16 +816,16 @@ function eventDetailHtml(e) {
     ${!e._writable ? '<p class="d-muted small">Este calendário é só de leitura, por isso as notas e o grupo ficam guardados só neste dispositivo.</p>' : ''}
   </section>
   <section class="d-card d-list">
-    <div class="d-row"><span>📅</span><span><i class="dot" style="background:${safeColor(e._color)}"></i>${esc(e._cal || '')}</span></div>
-    ${e.location ? `<a class="d-row" href="https://www.google.com/maps/search/?api=1&query=${enc(e.location)}" target="_blank" rel="noopener"><span>📍</span><span>${esc(e.location)}<small>Abrir no mapa</small></span></a>` : ''}
-    <div class="d-row"><span>🔔</span><span>${esc(reminderText(e))}</span></div>
-    ${organizer ? `<div class="d-row"><span>👤</span><span>Organizado por ${esc(organizer)}</span></div>` : ''}
+    <div class="d-row"><span class="d-ic">${icon('calendar', 16)}</span><span><i class="dot" style="background:${safeColor(e._color)}"></i>${esc(e._cal || '')}</span></div>
+    ${e.location ? `<a class="d-row" href="https://www.google.com/maps/search/?api=1&query=${enc(e.location)}" target="_blank" rel="noopener"><span class="d-ic">${icon('map-pin', 16)}</span><span>${esc(e.location)}<small>Abrir no mapa</small></span></a>` : ''}
+    <div class="d-row"><span class="d-ic">${icon('bell', 16)}</span><span>${esc(reminderText(e))}</span></div>
+    ${organizer ? `<div class="d-row"><span class="d-ic">${icon('user', 16)}</span><span>Organizado por ${esc(organizer)}</span></div>` : ''}
   </section>
   ${desc ? `<section class="d-card"><h3>Descrição</h3><p class="d-desc">${linkify(desc)}</p></section>` : ''}
   ${backlinksHtml('e', evKey(e), 'Mencionado em')}
   ${guests.length ? `<section class="d-card"><h3>Convidados (${guests.length})</h3>${guests.map((a) => {
-    const [icon, label] = STATUS[a.responseStatus] || STATUS.needsAction;
-    return `<div class="d-guest"><span class="st st-${esc(a.responseStatus || 'needsAction')}" title="${label}">${icon}</span>
+    const [ic, label] = STATUS[a.responseStatus] || STATUS.needsAction;
+    return `<div class="d-guest"><span class="st st-${esc(a.responseStatus || 'needsAction')}" title="${label}">${icon(ic, 13)}</span>
       <span>${esc(a.displayName || a.email)}${a.organizer ? ' <small>organizador</small>' : ''}${a.self ? ' <small>tu</small>' : ''}</span></div>`;
   }).join('')}</section>` : ''}
   <div class="d-foot">
@@ -733,7 +843,7 @@ function taskDetailHtml(t) {
     <p class="d-when">${due ? esc(longDate(due)) : 'Sem data'}${m.time ? ` · ${m.time}` : ''}</p>
     ${due && due < today() ? '<p class="d-time"><span class="pill late">Atrasada</span></p>' : ''}
   </div>
-  <button type="button" class="d-btn primary" id="d-complete">✓ Marcar como feita</button>
+  <button type="button" class="d-btn primary" id="d-complete">${icon('check', 18)}Marcar como feita</button>
   <section class="d-card"><h3>Grupo</h3><div class="chips">${groupChips(m.group, 'settaskgroup')}</div></section>
   ${taskPageCard(t)}
   ${backlinksHtml('t', t.id, 'Mencionada em')}
@@ -811,7 +921,7 @@ function onDetailInput(ev) {
     try {
       await setEvMeta(e, { notes: value });
       const st = $('#notes-status');
-      if (st) st.textContent = 'guardado ✓';
+      if (st) st.innerHTML = `${icon('check', 13)}guardado`;
     } catch (err) { fail(err); }
   }, 700);
 }
@@ -854,7 +964,7 @@ function renderGroupsSheet() {
     ? names.map((n) => `<div class="g-row">
         <button type="button" class="dotbtn" data-cycle="${esc(n)}" style="background:${safeColor(groupColor(n))}" aria-label="Mudar cor de ${esc(n)}"></button>
         <span>${esc(n)}</span><small>${groupUses(n)} itens</small>
-        <button type="button" class="x" data-delgroup="${esc(n)}" aria-label="Remover ${esc(n)}">✕</button>
+        <button type="button" class="x" data-delgroup="${esc(n)}" aria-label="Remover ${esc(n)}">${icon('x', 16)}</button>
       </div>`).join('')
     : '<p class="d-muted small">Ainda não tens grupos.</p>';
   $('#group-swatches').innerHTML = PALETTE.map((c) =>
@@ -933,9 +1043,9 @@ function renderQuick() {
   if (!r) { hint.classList.add('hidden'); return; }
   hint.classList.remove('hidden');
   hint.classList.toggle('off', quick.ignored);
-  hint.textContent = quick.ignored
+  hint.innerHTML = quick.ignored
     ? `Data ignorada · tocar para usar ${r.label}`
-    : `📅 ${r.label} · tocar para ignorar`;
+    : `${icon('calendar', 14)}${esc(r.label)} · tocar para ignorar`;
 }
 
 function onTitleInput() {
@@ -1209,7 +1319,10 @@ function setPageContent(key, content) {
 }
 
 function setPageStatus(text) {
-  if (state.page) $('#page-status').textContent = text;
+  if (!state.page) return;
+  const ok = text.includes('✓');
+  const ic = ok ? (text.includes('Drive') ? 'cloud' : 'check') : (text.includes('dispositivo') ? 'hard-drive' : '');
+  $('#page-status').innerHTML = (ic ? icon(ic, 14) : '') + esc(text.replace(/\s*✓/, ''));
 }
 
 const pageContent = (key) => (state.pages[key] && state.pages[key].content) || '';
@@ -1229,7 +1342,7 @@ function mentionChip(kind, rawId, title) {
   const id = decodeURIComponent(rawId);
   const item = kind === 't' ? findTask(id) : findEvent(id);
   const label = item ? (kind === 't' ? item.title : item.summary || title) : title;
-  return `<button type="button" class="mention${item ? '' : ' gone'}" data-mention="${kind}" data-mid="${esc(id)}">${kind === 't' ? '☑' : '📅'} ${esc(label)}</button>`;
+  return `<button type="button" class="mention${item ? '' : ' gone'}" data-mention="${kind}" data-mid="${esc(id)}">${icon(kind === 't' ? 'square-check' : 'calendar', 14)}${esc(label)}</button>`;
 }
 function mdInline(s) {
   const tokens = [];
@@ -1249,7 +1362,7 @@ function renderMd(src, interactive = true) {
     if ((m = line.match(/^\s*[-*] \[( |x|X)\] ?(.*)$/))) {
       if (!list) { out.push('<ul>'); list = true; }
       const done = m[1] !== ' ';
-      out.push(`<li class="todo${done ? ' done' : ''}"><button type="button" class="cb" ${interactive ? `data-line="${i}"` : 'disabled'} aria-label="Marcar"></button><span>${mdInline(m[2])}</span></li>`);
+      out.push(`<li class="todo${done ? ' done' : ''}"><button type="button" class="cb" ${interactive ? `data-line="${i}"` : 'disabled'} aria-label="Marcar">${icon('check', 13)}</button><span>${mdInline(m[2])}</span></li>`);
     } else if ((m = line.match(/^\s*[-*] (.*)$/))) {
       if (!list) { out.push('<ul>'); list = true; }
       out.push(`<li class="bullet"><span>${mdInline(m[1])}</span></li>`);
@@ -1269,16 +1382,16 @@ function groupPageCard(name) {
   const key = `group:${name}`;
   const first = pageContent(key).split('\n').find((l) => l.trim()) || 'Brainstorm, ponto de situação, próximos passos…';
   return `<button type="button" class="page-card" data-open-page="${esc(key)}" style="--c:${safeColor(groupColor(name))}">
-    <span class="pc-icon">📝</span>
+    <span class="pc-icon">${icon('notebook-pen', 20)}</span>
     <span class="pc-body"><b>Página de ${esc(name)}</b><small>${esc(first.replace(/@\[([^\]]+)\]\([^)]+\)/g, '@$1').replace(/^[#\-*\s[\]x]+/i, ''))}</small></span>
-    <span class="chev">›</span></button>`;
+    <span class="chev">${icon('chevron-right', 18)}</span></button>`;
 }
 function taskPageCard(t) {
   const key = `task:${t.id}`;
   const content = pageContent(key).trim();
   return `<section class="d-card"><h3>Página da tarefa</h3>
     ${content ? `<div class="md md-preview">${renderMd(content.split('\n').slice(0, 8).join('\n'), false)}</div>` : '<p class="d-muted small">Um sítio para pensares como vais avançar, apontar ideias e o ponto de situação.</p>'}
-    <button type="button" class="d-btn inline" data-open-page="${esc(key)}">📝 ${content ? 'Abrir página' : 'Começar a escrever'}</button></section>`;
+    <button type="button" class="d-btn inline" data-open-page="${esc(key)}">${icon('notebook-pen', 16)}${content ? 'Abrir página' : 'Começar a escrever'}</button></section>`;
 }
 function backlinks(kind, id) {
   const needle = `](${kind}:${enc(id)})`;
@@ -1288,7 +1401,7 @@ function backlinksHtml(kind, id, label) {
   const links = backlinks(kind, id);
   if (!links.length) return '';
   return `<section class="d-card"><h3>${label}</h3><div class="chips">${links.map((k) =>
-    `<button type="button" class="chip" data-open-page="${esc(k)}">📝 ${esc(pageTitle(k))}</button>`).join('')}</div></section>`;
+    `<button type="button" class="chip" data-open-page="${esc(k)}">${icon('notebook-pen', 14)}${esc(pageTitle(k))}</button>`).join('')}</div></section>`;
 }
 
 /* --- painel da página --- */
@@ -1357,7 +1470,7 @@ function lineClass(line) {
 function chipEl(kind, id, title) {
   const item = kind === 't' ? findTask(id) : findEvent(id);
   const label = item ? (kind === 't' ? item.title : item.summary || title) : title;
-  return `<span class="mention${item ? '' : ' gone'}" contenteditable="false" data-k="${kind}" data-id="${esc(id)}" data-title="${esc(label)}">${kind === 't' ? '☑' : '📅'} ${esc(label)}</span>`;
+  return `<span class="mention${item ? '' : ' gone'}" contenteditable="false" data-k="${kind}" data-id="${esc(id)}" data-title="${esc(label)}">${icon(kind === 't' ? 'square-check' : 'calendar', 14)}${esc(label)}</span>`;
 }
 function mdToEditorHtml(src) {
   return src.split('\n').map((line) => {
@@ -1496,7 +1609,7 @@ function onPageInput() {
     state.mention = { type: 'add', node: ctx.node, start: ctx.text.lastIndexOf('@'), end: ctx.offset, text };
     const g = pageGroup(pg.key);
     box.innerHTML = `<button type="button" class="mb-item create" data-create>
-      <span>➕</span><span><b>Criar tarefa “${esc(r ? r.title : text)}”</b>
+      <span>${icon('plus', 16)}</span><span><b>Criar tarefa “${esc(r ? r.title : text)}”</b>
       <small>${r ? esc(r.label) + ' · ' : ''}${g ? 'grupo ' + esc(g) + ' · ' : ''}toca ou carrega Enter</small></span></button>`;
     box.classList.remove('hidden');
   } else if (ctx && ctx.node && (m = ctx.text.match(/(?:^|\s)@([^\s@]{0,30})$/))) {
@@ -1504,7 +1617,7 @@ function onPageInput() {
     const list = mentionCandidates(q, pageGroup(pg.key));
     state.mention = { type: 'mention', node: ctx.node, start: ctx.offset - q.length - 1, end: ctx.offset };
     box.innerHTML = list.map((x) => `<button type="button" class="mb-item" data-pick="${x.kind}" data-pid="${esc(x.id)}" data-ptitle="${esc(x.title)}">
-        <span>${x.kind === 't' ? '☑' : '📅'}</span><span><b>${esc(x.title)}</b><small>${esc(x.sub)}${x.group ? ' · ' + esc(x.group) : ''}</small></span></button>`).join('')
+        <span>${icon(x.kind === 't' ? 'square-check' : 'calendar', 16)}</span><span><b>${esc(x.title)}</b><small>${esc(x.sub)}${x.group ? ' · ' + esc(x.group) : ''}</small></span></button>`).join('')
       + '<div class="mb-hint">Escreve <b>@add</b> e o texto para criar uma tarefa nova</div>';
     box.classList.remove('hidden');
   } else {
@@ -1596,12 +1709,38 @@ function openMention(kind, id) {
 }
 
 /* ---------- arranque ---------- */
+function hydrateIcons(root = document) {
+  root.querySelectorAll('[data-icon]').forEach((el) => {
+    el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon, Number(el.dataset.size) || 18));
+    el.removeAttribute('data-icon');
+  });
+}
+
 function init() {
+  hydrateIcons();
   $('#today-label').textContent = cap(fmtDay(new Date(), { weekday: 'long', day: 'numeric', month: 'long' }));
 
-  document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => {
-    state.view = b.dataset.view; render(); window.scrollTo({ top: 0 });
-  }));
+  document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => switchView(b.dataset.view)));
+  window.addEventListener('resize', moveIndicator);
+  $('#side-new').addEventListener('click', () => openSheet());
+  $('#side-groups').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.manage !== undefined) openGroups();
+    else if (b.dataset.filter !== undefined) { state.group = b.dataset.filter || null; render('fade'); }
+  });
+  $('#scrim').addEventListener('click', closeTopPanel);
+  document.querySelectorAll('[data-open-settings]').forEach((b) => b.addEventListener('click', openSettings));
+  $('#settings-body').addEventListener('click', onSettingsClick);
+  $('#settings-body').addEventListener('input', (e) => {
+    if (e.target.id === 'accent-custom') Theme.set({ accent: e.target.value });
+    if (e.target.id === 'bg-intensity') Theme.set({ intensity: Number(e.target.value) });
+  });
+  $('#settings-body').addEventListener('change', (e) => { if (e.target.id === 'accent-custom') renderSettings(); });
+  $('#bg-file').addEventListener('change', onBgFile);
+  $('#settings-close').addEventListener('click', () => $('#settings-sheet').close());
+  $('#settings-reset').addEventListener('click', () => { Theme.reset(); renderSettings(); });
+  $('#settings-sheet').addEventListener('click', (e) => { if (e.target.id === 'settings-sheet') $('#settings-sheet').close(); });
   document.querySelectorAll('.seg button[data-type]').forEach((b) => b.addEventListener('click', () => setAddType(b.dataset.type)));
   $('#login-btn').addEventListener('click', login);
   $('#refresh').addEventListener('click', () => (tokenValid() ? loadAll() : login()));
@@ -1634,7 +1773,7 @@ function init() {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.manage !== undefined) openGroups();
-    else if (b.dataset.filter !== undefined) { state.group = b.dataset.filter || null; render(); }
+    else if (b.dataset.filter !== undefined) { state.group = b.dataset.filter || null; render('fade'); }
   });
 
   $('#detail-back').addEventListener('click', closeDetail);
