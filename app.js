@@ -20,6 +20,7 @@ const state = {
   token: null, expires: 0, view: 'today', addType: 'event',
   calendars: [], events: [], tasks: [], loaded: false, loading: false,
   group: null,        // filtro de grupo ativo
+  dayOffset: 0,       // dia mostrado na aba Hoje (0 = hoje)
   detail: null,       // { kind: 'event'|'task', key }
   editing: null,      // { kind, e|t } quando o formulário está a editar
   formGroup: '',      // grupo escolhido no formulário
@@ -440,9 +441,8 @@ async function loadCalendars() {
   state.calendars = (d.items || []).filter((c) => c.selected || c.primary);
 }
 
-async function loadEvents() {
-  const start = startOfDay(new Date());
-  const end = addDays(start, DAYS);
+const evRange = { start: null, end: null };
+async function fetchEvents(start, end) {
   const params = new URLSearchParams({
     timeMin: start.toISOString(), timeMax: end.toISOString(),
     singleEvents: 'true', orderBy: 'startTime', maxResults: '250',
@@ -453,18 +453,36 @@ async function loadEvents() {
         ...e, _calId: c.id, _color: c.backgroundColor, _cal: c.summaryOverride || c.summary, _writable: writable(c),
       })))
       .catch((err) => { if (err.message === 'auth') throw err; return []; })));
-  state.events = lists.flat()
-    .filter((e) => e.status !== 'cancelled' && e.start)
-    .sort((a, b) => evStart(a) - evStart(b));
+  return lists.flat().filter((e) => e.status !== 'cancelled' && e.start);
+}
+async function ensureEventsFor(day) {
+  if (!tokenValid() || !evRange.start) return;
+  if (day >= evRange.start && day < evRange.end) return;
+  try {
+    const extra = await fetchEvents(startOfDay(day), addDays(startOfDay(day), 1));
+    const keys = new Set(state.events.map(evKey));
+    state.events = state.events.concat(extra.filter((e) => !keys.has(evKey(e)))).sort((a, b) => evStart(a) - evStart(b));
+    render();
+  } catch (err) { if (err.message !== 'auth') console.error(err); }
+}
+
+async function loadEvents() {
+  const start = addDays(startOfDay(new Date()), -1);
+  const end = addDays(start, 33);
+  evRange.start = start; evRange.end = end;
+  state.events = (await fetchEvents(start, end)).sort((a, b) => evStart(a) - evStart(b));
 }
 
 async function loadTasks() {
-  const params = new URLSearchParams({
-    showCompleted: 'true', showHidden: 'true', maxResults: '100',
-    completedMin: addDays(today(), -14).toISOString(),
-  });
-  const d = await api(`${TASKS}/lists/@default/tasks?${params}`);
-  state.tasks = (d.items || []).filter((t) => t.title && !t.deleted).map(applyPending).sort((a, b) => {
+  // Dois pedidos: o filtro de data de conclusão da Google esconde as tarefas por fazer.
+  const base = `${TASKS}/lists/@default/tasks?`;
+  const [open, done] = await Promise.all([
+    api(base + new URLSearchParams({ showCompleted: 'false', showHidden: 'true', maxResults: '100' })),
+    api(base + new URLSearchParams({ showCompleted: 'true', showHidden: 'true', maxResults: '100', completedMin: addDays(today(), -14).toISOString() })),
+  ]);
+  const byId = new Map();
+  [...(open.items || []), ...(done.items || [])].forEach((t) => byId.set(t.id, t));
+  state.tasks = [...byId.values()].filter((t) => t.title && !t.deleted).map(applyPending).sort((a, b) => {
     const da = taskDue(a), db = taskDue(b);
     if (da && db) return da - db;
     if (da) return -1;
@@ -591,18 +609,49 @@ const doneOn = (t, day) => isDone(t) && t.completed && sameDay(new Date(t.comple
 const empty = (msg) => `<p class="empty">${msg}</p>`;
 const group = (title, inner, count) => `<section class="group"><h3>${title}${count != null ? `<span>${count}</span>` : ''}</h3>${inner}</section>`;
 
+const selectedDay = () => addDays(today(), state.dayOffset);
+
+function dayNavHtml(d0) {
+  const label = cap(fmtDay(d0, { weekday: 'short', day: 'numeric', month: 'short' }));
+  return `<div class="day-nav">
+    <button type="button" class="icon-btn" data-day="-1" aria-label="Dia anterior">${icon('chevron-left', 20)}</button>
+    <div class="day-label"><b>${esc(dayName(d0))}</b><small>${esc(label)}</small></div>
+    ${state.dayOffset !== 0 ? `<button type="button" class="pill-btn" data-day="0">${icon('calendar-check', 15)}Hoje</button>` : ''}
+    <button type="button" class="icon-btn" data-day="1" aria-label="Dia seguinte">${icon('chevron-right', 20)}</button>
+  </div>`;
+}
+
 function renderToday() {
-  const t0 = today();
-  const evs = eventsOnDay(t0);
+  const d0 = selectedDay();
+  const isToday = state.dayOffset === 0;
+  const evs = eventsOnDay(d0);
+  // Tarefas de dias anteriores que ficaram por fazer: só no dia de hoje, em destaque e primeiro.
+  const overdue = isToday ? state.tasks
+    .filter((t) => !isDone(t) && visibleTask(t) && taskDue(t) && taskDue(t) < d0)
+    .sort((a, b) => taskDue(b) - taskDue(a)) : [];
   const tasks = openFirst(state.tasks.filter((t) => {
     if (!visibleTask(t)) return false;
     const d = taskDue(t);
-    if (isDone(t)) return (d && +d === +t0) || doneOn(t, t0);
-    return d && d <= t0;
+    if (isDone(t)) return (d && +d === +d0) || doneOn(t, d0);
+    return d && +d === +d0;
   }));
-  return '<div class="view-grid today-grid">'
-    + group('Eventos', evs.length ? evs.map((e) => eventHtml(e, t0)).join('') : empty(`${icon('coffee', 16)} Nada marcado para hoje.`), evs.length)
-    + group('Tarefas', tasks.length ? tasks.map((t) => taskHtml(t, !!taskDue(t) && taskDue(t) < t0 && !isDone(t))).join('') : empty(`${icon('party-popper', 16)} Sem tarefas para hoje.`), tasks.length) + '</div>';
+  const overdueHtml = overdue.length
+    ? `<section class="group overdue"><h3>${icon('history', 14)}Ficou por fazer<span>${overdue.length}</span></h3>${overdue.map((t) => taskHtml(t, true)).join('')}</section>`
+    : '';
+  const emptyTasks = isToday ? `${icon('party-popper', 16)} Sem tarefas para hoje.` : 'Sem tarefas para este dia.';
+  const emptyEvents = isToday ? `${icon('coffee', 16)} Nada marcado para hoje.` : 'Nada marcado.';
+  return dayNavHtml(d0) + overdueHtml + '<div class="view-grid today-grid">'
+    + group('Tarefas', tasks.length ? tasks.map((t) => taskHtml(t, false)).join('') : empty(emptyTasks), tasks.length)
+    + group('Eventos', evs.length ? evs.map((e) => eventHtml(e, d0)).join('') : empty(emptyEvents), evs.length)
+    + '</div>';
+}
+
+function changeDay(delta) {
+  const prev = state.dayOffset;
+  state.dayOffset = delta === 0 ? 0 : state.dayOffset + delta;
+  if (state.dayOffset === prev) return;
+  render(state.dayOffset > prev ? 'slide-l' : 'slide-r');
+  ensureEventsFor(selectedDay());
 }
 
 function renderWeek() {
@@ -652,7 +701,9 @@ function renderGroupBar() {
 const VIEW_ORDER = ['today', 'week', 'tasks'];
 function render(anim) {
   const titles = { today: 'Hoje', week: 'Próximos 7 dias', tasks: 'Tarefas' };
-  $('#view-title').textContent = state.group ? `${titles[state.view]} · ${state.group}` : titles[state.view];
+  const base = state.view === 'today' ? dayName(selectedDay()) : titles[state.view];
+  $('#view-title').textContent = state.group ? `${base} · ${state.group}` : base;
+  $('#today-label').textContent = cap(fmtDay(state.view === 'today' ? selectedDay() : new Date(), { weekday: 'long', day: 'numeric', month: 'long' }));
   document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
   moveIndicator();
   renderGroupBar();
@@ -665,7 +716,7 @@ function render(anim) {
 }
 
 function switchView(view) {
-  if (view === state.view) return;
+  if (view === state.view) { if (view === 'today' && state.dayOffset !== 0) changeDay(0); return; }
   const dir = VIEW_ORDER.indexOf(view) > VIEW_ORDER.indexOf(state.view) ? 'slide-l' : 'slide-r';
   state.view = view;
   render(dir);
@@ -1190,9 +1241,8 @@ function openSheet(opts = {}) {
     state.formGroup = m.group;
     state.editTaskTime = m.time;
   } else {
-    const type = state.view === 'tasks' ? 'task' : 'event';
-    setAddType(type);
-    f.date.value = type === 'event' ? ymd(now) : '';
+    setAddType('task');
+    f.date.value = state.view === 'tasks' ? '' : ymd(state.view === 'today' ? selectedDay() : now);
     fillCalendars();
     setReminder('default');
     state.formGroup = state.group || '';
@@ -1811,6 +1861,8 @@ function init() {
   $('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('#sheet').close(); });
 
   $('#content').addEventListener('click', (e) => {
+    const dn = e.target.closest('[data-day]');
+    if (dn) { changeDay(Number(dn.dataset.day)); return; }
     const done = e.target.closest('[data-task]');
     if (done) { done.classList.toggle('done'); setTimeout(() => toggleTask(done.dataset.task), 200); return; }
     const evb = e.target.closest('[data-ev]');
@@ -1818,6 +1870,18 @@ function init() {
     const tb = e.target.closest('[data-task-open]');
     if (tb) openDetail('task', tb.dataset.taskOpen);
   });
+  let touch = null;
+  $('#content').addEventListener('touchstart', (e) => {
+    if (state.view !== 'today' || e.touches.length !== 1) { touch = null; return; }
+    touch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+  }, { passive: true });
+  $('#content').addEventListener('touchend', (e) => {
+    if (!touch) return;
+    const dx = e.changedTouches[0].clientX - touch.x;
+    const dy = e.changedTouches[0].clientY - touch.y;
+    if (Math.abs(dx) > 70 && Math.abs(dy) < 45 && Date.now() - touch.t < 600) changeDay(dx < 0 ? 1 : -1);
+    touch = null;
+  }, { passive: true });
   $('#groupbar').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;

@@ -610,3 +610,28 @@ body.noscroll { overflow: hidden; }
 .item.is-done .title { color: var(--muted); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent); }
 .item.is-done .meta { opacity: 0.7; }
 .item .title { transition: color 0.3s; }
+
+/* ---------- navegação entre dias (aba Hoje) ---------- */
+.day-nav {
+  display: flex; align-items: center; gap: 8px; margin: 8px 0 4px;
+  background: var(--card); border-radius: 18px; padding: 6px; box-shadow: var(--shadow-sm);
+}
+.day-nav .icon-btn { width: 40px; height: 40px; box-shadow: none; background: var(--card-2); color: var(--text); }
+.day-label { flex: 1; display: flex; flex-direction: column; align-items: center; line-height: 1.2; min-width: 0; }
+.day-label b { font-size: 16px; }
+.day-label small { color: var(--muted); font-size: 12.5px; }
+.day-nav .pill-btn { box-shadow: none; background: var(--accent-soft); color: var(--accent-text); padding: 8px 12px; }
+
+/* tarefas que ficaram por fazer, em destaque */
+.group.overdue {
+  background: color-mix(in srgb, var(--late) 8%, var(--card)); border: 1px solid color-mix(in srgb, var(--late) 28%, transparent);
+  border-radius: 20px; padding: 12px 10px 4px; margin-top: 14px;
+  animation: rise 0.4s var(--ease) both;
+}
+.group.overdue h3 { color: var(--late); margin-left: 6px; }
+.group.overdue h3 span { background: color-mix(in srgb, var(--late) 16%, var(--card)); color: var(--late); }
+.group.overdue .item { box-shadow: 0 1px 2px rgb(0 0 0 / 4%); }
+@media (min-width: 960px) {
+  .day-nav { max-width: 520px; }
+  .group.overdue { max-width: none; }
+}
