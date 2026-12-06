@@ -764,7 +764,8 @@ function morphChildren(from, to) {
   oldKids.forEach((n) => { const k = keyOf(n); if (k) keyed.set(k, n); });
   const used = new Set();
   let p = 0;
-  newKids.forEach((nk, idx) => {
+  // 1) emparelhar o novo com o que já existe
+  const plan = newKids.map((nk) => {
     const k = keyOf(nk);
     let match = null;
     if (k) {
@@ -775,9 +776,16 @@ function morphChildren(from, to) {
       const c = oldKids[p];
       if (c && c.nodeName === nk.nodeName) { match = c; p++; }
     }
+    if (match) used.add(match);
+    return match;
+  });
+  // 2) tirar primeiro o que desapareceu, para não ter de mover (e reanimar) o que fica
+  oldKids.forEach((n) => { if (!used.has(n)) from.removeChild(n); });
+  // 3) atualizar no sítio; só mover/inserir quando a ordem mudou mesmo
+  plan.forEach((match, idx) => {
+    const nk = newKids[idx];
     const ref = from.childNodes[idx] || null;
     if (match) {
-      used.add(match);
       if (match.nodeType === 1) morphNode(match, nk);
       else if (match.nodeValue !== nk.nodeValue) match.nodeValue = nk.nodeValue;
       if (ref !== match) from.insertBefore(match, ref);
@@ -785,7 +793,6 @@ function morphChildren(from, to) {
       from.insertBefore(nk, ref);
     }
   });
-  oldKids.forEach((n) => { if (!used.has(n) && n.parentNode === from) from.removeChild(n); });
 }
 
 // Elemento a manter fixo no ecrã na próxima atualização (quando cresce para mostrar mais).
