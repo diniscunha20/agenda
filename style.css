@@ -643,10 +643,12 @@ body.noscroll { overflow: hidden; }
 .eyebrow-row > .mini-btn, .eyebrow-row > .day-pick-wrap { flex: none; }
 .title-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .title-row h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.title-row.day-mode { margin-left: -8px; }
+.title-row.day-mode { margin-left: -8px; gap: 6px; }
+.day-arrows { gap: 0; flex: none; background: var(--card); border-radius: 99px; box-shadow: var(--shadow-sm); padding: 2px; }
 .title-row.day-mode h1 { padding: 0 2px; }
 .day-only { display: none !important; }
 .day-mode > .day-only { display: inline-flex !important; }
+.day-arrows .title-btn { width: 32px; height: 32px; color: var(--text); }
 .day-mode > .day-only.hidden { display: none !important; }
 .title-btn {
   width: 34px; height: 34px; border-radius: 50%; flex: none;
@@ -716,3 +718,12 @@ form.qa-form input { flex: 1; background: var(--card); box-shadow: var(--shadow-
 }
 .subday h4 .ic { color: var(--muted); }
 .subday h4 span { font-size: 11px; color: var(--muted); background: var(--card-2); padding: 0 7px; border-radius: 99px; }
+
+/* ---------- telemóvel: a página nunca fica mais larga do que o ecrã ---------- */
+html { background-color: var(--bg); overflow-x: clip; }
+body { overflow-x: clip; max-width: 100vw; }
+main, .main-col { overflow-x: clip; }
+.item .title, .d-hero h2, .page-title, .pc-body b { overflow-wrap: anywhere; }
+
+.group h3 .day-head > span:first-child { background: none; padding: 0; font-size: inherit; color: inherit; border-radius: 0; letter-spacing: inherit; }
+.group h3 .day-head > .day-add { padding: 0; }

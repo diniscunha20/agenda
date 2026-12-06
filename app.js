@@ -750,7 +750,7 @@ function renderGroupBar() {
 
 const VIEW_ORDER = ['today', 'week', 'tasks'];
 function render(anim) {
-  const titles = { today: 'Hoje', week: 'Próximos 7 dias', tasks: 'Tarefas' };
+  const titles = { today: 'Hoje', week: matchMedia('(max-width: 959px)').matches ? 'Semana' : 'Próximos 7 dias', tasks: 'Tarefas' };
   const sd = selectedDay();
   const shortDay = ['Hoje', 'Amanhã', 'Ontem'].includes(dayName(sd)) ? dayName(sd) : cap(fmtDay(sd, { weekday: 'short', day: 'numeric', month: 'numeric' }));
   const base = state.view === 'today' ? (matchMedia('(max-width: 959px)').matches ? shortDay : dayName(sd)) : titles[state.view];

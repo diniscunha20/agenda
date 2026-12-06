@@ -67,8 +67,13 @@
     }
     root.style.setProperty('--bg-image', image);
     root.style.setProperty('--bg-size', size);
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = t.accent;
+    // Cor das barras do sistema/browser = fundo da app (nada de cor néon à volta).
+    const LIGHT = '#f5f5f9', DARK = '#0e0e13';
+    document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
+      const isDarkMeta = (m.media || '').includes('dark');
+      m.content = t.mode === 'light' ? LIGHT : t.mode === 'dark' ? DARK : (isDarkMeta ? DARK : LIGHT);
+    });
+    root.style.colorScheme = t.mode === 'auto' ? '' : t.mode;
   }
 
   function set(patch) {
