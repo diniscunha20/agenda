@@ -1184,28 +1184,137 @@ function onDetailInput(ev) {
   }, 700);
 }
 
-async function deleteCurrent() {
-  const d = state.detail;
-  if (!d) return;
+// Apaga um evento ou tarefa (com confirmação). Devolve true se apagou.
+async function deleteItem(kind, key) {
   try {
-    if (d.kind === 'event') {
-      const e = findEvent(d.key);
+    if (kind === 'event') {
+      const e = findEvent(key);
+      if (!e) return false;
       const msg = e.recurringEventId ? 'Apagar só esta ocorrência do evento?' : `Apagar "${e.summary || 'evento'}" do Google Calendar?`;
-      if (!await confirmDialog(msg)) return;
+      if (!await confirmDialog(msg)) return false;
       await api(`${CAL}/calendars/${enc(e._calId)}/events/${enc(e.id)}`, { method: 'DELETE' });
-      state.events = state.events.filter((x) => evKey(x) !== d.key);
+      state.events = state.events.filter((x) => evKey(x) !== key);
       toast('Evento apagado');
     } else {
-      const t = findTask(d.key);
-      if (!await confirmDialog(`Apagar a tarefa "${t.title}"?`)) return;
+      const t = findTask(key);
+      if (!t) return false;
+      if (!await confirmDialog(`Apagar a tarefa "${t.title}"?`)) return false;
       await api(`${TASKS}/lists/@default/tasks/${enc(t.id)}`, { method: 'DELETE' });
       state.tasks = state.tasks.filter((x) => x.id !== t.id);
       toast('Tarefa apagada');
     }
     saveCache();
-    closeDetail();
-    render();
-  } catch (err) { fail(err); }
+    return true;
+  } catch (err) { fail(err); return false; }
+}
+
+async function deleteCurrent() {
+  const d = state.detail;
+  if (!d) return;
+  if (await deleteItem(d.kind, d.key)) { closeDetail(); refreshAllViews(); }
+}
+
+/* ---------- menu ao manter premido (telemóvel) ou botão direito (PC) ---------- */
+const ITEM_SEL = '[data-k^="t:"], [data-k^="e:"]';
+let ctxOpen = null;        // { kind, key, row }
+let swallowClick = false;  // o "clique" que vem a seguir a um toque longo não deve abrir o item
+
+function ctxTarget(row) {
+  const k = row.getAttribute('data-k');
+  return k.startsWith('t:') ? { kind: 'task', key: k.slice(2) } : { kind: 'event', key: k.slice(2) };
+}
+
+function openCtxMenu(row, x, y) {
+  if (ctxOpen && ctxOpen.row === row) return;
+  closeCtxMenu();
+  const { kind, key } = ctxTarget(row);
+  const item = kind === 'task' ? findTask(key) : findEvent(key);
+  if (!item) return;
+  const acts = [];
+  if (kind === 'task') {
+    acts.push(isDone(item) ? ['toggle', 'rotate-ccw', 'Reabrir'] : ['toggle', 'check', 'Concluir']);
+    acts.push(['edit', 'pencil', 'Editar']);
+    acts.push(['delete', 'trash-2', 'Apagar']);
+  } else {
+    acts.push(['open', 'external-link', 'Abrir detalhes']);
+    if (canEdit(item)) acts.push(['edit', 'pencil', 'Editar']);
+    if (item._writable) acts.push(['delete', 'trash-2', 'Apagar']);
+  }
+  const menu = $('#ctx-menu');
+  menu.innerHTML = `<div class="ctx-title">${esc(kind === 'task' ? item.title : (item.summary || '(sem título)'))}</div>`
+    + acts.map(([a, ic, l]) => `<button type="button" role="menuitem" data-act="${a}" class="${a === 'delete' ? 'danger-text' : ''}">${icon(ic, 17)}<span>${l}</span></button>`).join('');
+  ctxOpen = { kind, key, row };
+  row.classList.add('ctx-on');
+  menu.classList.remove('hidden');
+  $('#ctx-scrim').classList.remove('hidden');
+  // posicionar junto ao item, sem sair do ecrã
+  const r = row.getBoundingClientRect();
+  const mw = menu.offsetWidth, mh = menu.offsetHeight;
+  let left = Math.min(Math.max(8, (x != null ? x : r.left + 16) - 20), innerWidth - mw - 8);
+  let top = r.bottom + 6;
+  let origin = 'top';
+  if (top + mh > innerHeight - 8) { top = Math.max(8, r.top - mh - 6); origin = 'bottom'; }
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  menu.style.transformOrigin = `${origin} left`;
+  menu.classList.remove('show'); void menu.offsetWidth; menu.classList.add('show');
+  const first = menu.querySelector('button');
+  if (first && matchMedia('(hover: hover)').matches) first.focus({ preventScroll: true });
+}
+
+function closeCtxMenu() {
+  if (!ctxOpen) return;
+  ctxOpen.row.classList.remove('ctx-on');
+  ctxOpen = null;
+  $('#ctx-menu').classList.add('hidden');
+  $('#ctx-menu').classList.remove('show');
+  $('#ctx-scrim').classList.add('hidden');
+}
+
+async function onCtxAction(e) {
+  const b = e.target.closest('[data-act]');
+  if (!b || !ctxOpen) return;
+  const { kind, key } = ctxOpen;
+  const act = b.dataset.act;
+  closeCtxMenu();
+  if (act === 'toggle') toggleTask(key);
+  else if (act === 'open') openDetail(kind, key);
+  else if (act === 'edit') {
+    if (kind === 'task') openSheet({ task: findTask(key) });
+    else openSheet({ event: findEvent(key) });
+  } else if (act === 'delete') {
+    if (await deleteItem(kind, key)) refreshAllViews();
+  }
+}
+
+function setupLongPress(container) {
+  let timer = null, start = null;
+  const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  container.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const row = e.target.closest(ITEM_SEL);
+    if (!row) return;
+    start = { x: e.clientX, y: e.clientY };
+    cancel();
+    timer = setTimeout(() => {
+      timer = null;
+      swallowClick = true;
+      setTimeout(() => { swallowClick = false; }, 700);
+      if (navigator.vibrate) navigator.vibrate(12);
+      openCtxMenu(row, start.x, start.y);
+    }, 450);
+  });
+  container.addEventListener('pointermove', (e) => {
+    if (timer && start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) cancel();
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => container.addEventListener(ev, cancel));
+  container.addEventListener('contextmenu', (e) => {
+    const row = e.target.closest(ITEM_SEL);
+    if (!row) return;
+    e.preventDefault();
+    cancel();
+    openCtxMenu(row, e.clientX, e.clientY);
+  });
 }
 
 function editCurrent() {
@@ -2097,6 +2206,17 @@ function init() {
     else if (b.dataset.filter !== undefined) { state.group = b.dataset.filter || null; render('fade'); }
   });
 
+  setupLongPress($('#content'));
+  setupLongPress($('#page-items'));
+  document.addEventListener('click', (e) => {
+    if (swallowClick && !e.target.closest('#ctx-menu')) { e.preventDefault(); e.stopPropagation(); swallowClick = false; }
+  }, true);
+  $('#ctx-menu').addEventListener('click', onCtxAction);
+  $('#ctx-scrim').addEventListener('pointerdown', (e) => { e.preventDefault(); closeCtxMenu(); });
+  $('#ctx-scrim').addEventListener('contextmenu', (e) => { e.preventDefault(); closeCtxMenu(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCtxMenu(); });
+  window.addEventListener('scroll', closeCtxMenu, { passive: true });
+  window.addEventListener('resize', closeCtxMenu);
   $('#detail-back').addEventListener('click', closeDetail);
   $('#detail-edit').addEventListener('click', editCurrent);
   $('#detail-delete').addEventListener('click', deleteCurrent);
