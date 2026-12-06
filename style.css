@@ -339,3 +339,18 @@ body.noscroll { overflow: hidden; }
 .mb-item.create b { color: var(--accent); }
 .mb-hint { padding: 8px 12px; font-size: 12px; color: var(--muted); }
 .page-items { margin-top: 18px; }
+
+/* ---------- editor formatado ---------- */
+#page-text.editor {
+  min-height: 240px; outline: none; font-size: 16px; line-height: 1.55;
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px;
+  word-break: break-word; white-space: pre-wrap;
+}
+#page-text.editor:focus { border-color: var(--accent); }
+#page-text.editor:empty::before { content: attr(data-placeholder); color: var(--muted); }
+.editor > div { min-height: 1.55em; }
+.editor > div.l-h { font-weight: 700; font-size: 1.2em; margin-top: 6px; }
+.editor > div.l-todo { color: var(--text); }
+.editor > div.l-todo.done { color: var(--muted); text-decoration: line-through; }
+.editor > div.l-li, .editor > div.l-todo { padding-left: 2px; }
+.editor .mention { cursor: pointer; user-select: all; -webkit-user-select: all; white-space: nowrap; }

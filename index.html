@@ -12,10 +12,10 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="config.js?v=5"></script>
-<script src="app.js?v=5" defer></script>
+<script src="config.js?v=6"></script>
+<script src="app.js?v=6" defer></script>
 </head>
 <body>
 <header class="top">
@@ -92,7 +92,7 @@
         <button type="button" data-ins="@">@ Mencionar</button>
       </div>
       <div id="mention-box" class="mention-box hidden"></div>
-      <textarea id="page-text" spellcheck="true" placeholder="Escreve à vontade… Usa @ para mencionar uma tarefa ou evento, ou @add para criar uma tarefa."></textarea>
+      <div id="page-text" class="editor" contenteditable="true" spellcheck="true" data-placeholder="Escreve à vontade… Usa @ para mencionar uma tarefa ou evento, ou @add para criar uma tarefa."></div>
     </div>
     <div id="page-items" class="page-items"></div>
   </div>

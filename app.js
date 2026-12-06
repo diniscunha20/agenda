@@ -99,9 +99,10 @@ function htmlToText(html) {
 }
 const linkify = (text) => esc(text).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
 
-/* ---------- datas escritas no texto ("15 dez 15h", "hoje", "sexta às 10h") ---------- */
+/* ---------- datas escritas no texto ("18h de amanhã", "sexta às 10h", "amanhã de manhã ligar ao João") ---------- */
 const MONTHS = { jan: 0, fev: 1, mar: 2, abr: 3, mai: 4, jun: 5, jul: 6, ago: 7, set: 8, out: 9, nov: 10, dez: 11 };
-const WEEKDAYS = { dom: 0, domingo: 0, seg: 1, segunda: 1, ter: 2, terca: 2, qua: 3, quarta: 3, qui: 4, quinta: 4, sex: 5, sexta: 5, sab: 6, sabado: 6 };
+// "ter" fica de fora das abreviaturas porque é um verbo muito comum.
+const WEEKDAYS = { dom: 0, domingo: 0, seg: 1, segunda: 1, terca: 2, qua: 3, quarta: 3, qui: 4, quinta: 4, sex: 5, sexta: 5, sab: 6, sabado: 6 };
 const today = () => startOfDay(new Date());
 // Tira acentos letra a letra, mantendo o comprimento para os índices baterem certo.
 const deaccent = (s) => s.split('').map((c) => c.normalize('NFD')[0]).join('').toLowerCase();
@@ -114,70 +115,133 @@ function nextOccurrence(m, d) {
   const dt = validDate(t.getFullYear(), m, d);
   return dt && dt < t ? validDate(t.getFullYear() + 1, m, d) : dt;
 }
+function nextMonday() {
+  const t = today();
+  return addDays(t, ((8 - t.getDay()) % 7) || 7);
+}
+
+const B = '(?=$|[\\s,.;!?)])';            // fim de palavra
+const PRE_T = '(?:(?:as|a|pelas|ate|por volta das)\\s+)?';
+const PRE_D = '(?:(?:para|ate|de|do|no|na|dia|a|em)\\s+)?';
+const rx = (s) => new RegExp(s);
+const PERIOD = { manha: 9, tarde: 15, noite: 20, almoco: 13, jantar: 20, madrugada: 3 };
 
 const TIME_RULES = [
-  { re: /(?:^|\s)(?:(?:as|a|pelas|ate)\s+)?(\d{1,2})(?:h(\d{2})?|:(\d{2}))(?:m|min)?\s*$/, fn: (m) => [+m[1], +(m[2] || m[3] || 0)] },
-  { re: /(?:^|\s)(?:as|pelas)\s+(\d{1,2})\s*$/, fn: (m) => [+m[1], 0] },
+  // daqui a 2 horas / em 30 min
+  { re: rx(`(?:^|\\s)(?:em|daqui a|dentro de)\\s+(\\d{1,3})\\s*(min|minutos?|h|horas?)${B}`),
+    fn: (m) => { const d = new Date(Date.now() + Number(m[1]) * (m[2].startsWith('h') ? 3600000 : 60000)); return { h: d.getHours(), mi: d.getMinutes(), date: startOfDay(d) }; } },
+  // 6 da tarde / 9h30 da manhã
+  { re: rx(`(?:^|\\s)${PRE_T}(\\d{1,2})(?:[h:](\\d{2}))?h?\\s+(?:da|de)\\s+(manha|tarde|noite|madrugada)${B}`),
+    fn: (m) => { let h = Number(m[1]); if ((m[3] === 'tarde' || m[3] === 'noite') && h < 12) h += 12; return { h, mi: Number(m[2] || 0) }; } },
+  // 6pm
+  { re: rx(`(?:^|\\s)${PRE_T}(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)${B}`),
+    fn: (m) => ({ h: (Number(m[1]) % 12) + (m[3] === 'pm' ? 12 : 0), mi: Number(m[2] || 0) }) },
+  // 18h, 18H, 18h30, 18:30, às 18h
+  { re: rx(`(?:^|\\s)${PRE_T}(\\d{1,2})(?:h(\\d{2})?|:(\\d{2}))(?:m|min|h)?${B}`),
+    fn: (m) => ({ h: Number(m[1]), mi: Number(m[2] || m[3] || 0) }) },
+  // às 18
+  { re: rx(`(?:^|\\s)(?:as|pelas)\\s+(\\d{1,2})${B}`), fn: (m) => ({ h: Number(m[1]), mi: 0 }) },
+  // de manhã / à tarde / à noite / ao almoço
+  { re: rx(`(?:^|\\s)(?:de|a|ao|pela|pelo|durante a|durante o)\\s+(manha|tarde|noite|almoco|jantar|madrugada)${B}`),
+    fn: (m) => ({ h: PERIOD[m[1]], mi: 0 }) },
+  // meio-dia / meia-noite
+  { re: rx(`(?:^|\\s)(?:ao\\s+|a\\s+)?(meio[ -]dia|meia[ -]noite)${B}`), fn: (m) => ({ h: m[1].startsWith('meio') ? 12 : 0, mi: 0 }) },
 ];
+
 const DATE_RULES = [
-  { re: /(?:^|\s)(?:(?:para|ate)\s+)?(depois de amanha|amanha|hoje)\s*$/,
-    fn: (m) => addDays(today(), { hoje: 0, amanha: 1, 'depois de amanha': 2 }[m[1]]) },
-  { re: /(?:^|\s)(?:em|daqui a)\s+(\d{1,3})\s+dias?\s*$/, fn: (m) => addDays(today(), +m[1]) },
-  { re: /(?:^|\s)(?:(?:na|no|ate|para)\s+)?(proxim[ao]\s+)?(segunda|terca|quarta|quinta|sexta|sabado|domingo|seg|ter|qua|qui|sex|sab|dom)(?:[\s-]feira)?\s*$/,
+  { re: rx(`(?:^|\\s)${PRE_D}(depois de amanha|amanha|hoje|logo)${B}`),
+    fn: (m) => addDays(today(), { hoje: 0, logo: 0, amanha: 1, 'depois de amanha': 2 }[m[1]]) },
+  { re: rx(`(?:^|\\s)(?:em|daqui a|dentro de)\\s+(\\d{1,3})\\s+dias?${B}`), fn: (m) => addDays(today(), Number(m[1])) },
+  { re: rx(`(?:^|\\s)(?:em|daqui a|dentro de)\\s+(\\d{1,2})\\s+semanas?${B}`), fn: (m) => addDays(today(), 7 * Number(m[1])) },
+  { re: rx(`(?:^|\\s)(?:(?:na|no|ate|para|a|de)\\s+)?(?:(proxim[ao])\\s+)?(segunda|terca|quarta|quinta|sexta|sabado|domingo|seg|qua|qui|sex|sab|dom)(?:[\\s-]feira)?(\\s+que\\s+vem|\\s+da\\s+proxima\\s+semana)?${B}`),
     fn: (m) => {
+      const wd = WEEKDAYS[m[2]];
+      if (m[3] && m[3].includes('semana')) return addDays(nextMonday(), (wd + 6) % 7);
       const t = today();
-      let diff = (WEEKDAYS[m[2]] - t.getDay() + 7) % 7;
-      if (m[1] && diff === 0) diff = 7;
+      let diff = (wd - t.getDay() + 7) % 7;
+      if ((m[1] || m[3]) && diff === 0) diff = 7;
       return addDays(t, diff);
     } },
-  { re: /(?:^|\s)(?:(?:dia|a|ate|para|no)\s+)?(\d{1,2})\s*(?:de\s+)?(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-z]*\.?(?:\s+(?:de\s+)?(\d{4}))?\s*$/,
-    fn: (m) => (m[3] ? validDate(+m[3], MONTHS[m[2]], +m[1]) : nextOccurrence(MONTHS[m[2]], +m[1])) },
-  { re: /(?:^|\s)(?:(?:dia|a|ate|para|no)\s+)?(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{4}|\d{2}))?\s*$/,
+  { re: rx(`(?:^|\\s)(?:(?:este|neste|no|ao|para o)\\s+)?fim[\\s-]de[\\s-]semana${B}`),
+    fn: () => { const t = today(); return t.getDay() === 0 ? t : addDays(t, (6 - t.getDay() + 7) % 7); } },
+  { re: rx(`(?:^|\\s)(?:na\\s+|para a\\s+)?(?:proxima\\s+semana|semana\\s+que\\s+vem)${B}`), fn: () => nextMonday() },
+  { re: rx(`(?:^|\\s)${PRE_D}(\\d{1,2})\\s*(?:de\\s+)?(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-z]*\\.?(?:\\s+(?:de\\s+)?(\\d{4}))?${B}`),
+    fn: (m) => (m[3] ? validDate(Number(m[3]), MONTHS[m[2]], Number(m[1])) : nextOccurrence(MONTHS[m[2]], Number(m[1]))) },
+  { re: rx(`(?:^|\\s)${PRE_D}(\\d{1,2})[/.-](\\d{1,2})(?:[/.-](\\d{4}|\\d{2}))?${B}`),
     fn: (m) => {
-      if (!m[3]) return nextOccurrence(+m[2] - 1, +m[1]);
-      const y = +m[3] < 100 ? 2000 + +m[3] : +m[3];
-      return validDate(y, +m[2] - 1, +m[1]);
+      if (!m[3]) return nextOccurrence(Number(m[2]) - 1, Number(m[1]));
+      const y = Number(m[3]) < 100 ? 2000 + Number(m[3]) : Number(m[3]);
+      return validDate(y, Number(m[2]) - 1, Number(m[1]));
     } },
-  { re: /(?:^|\s)dia\s+(\d{1,2})\s*$/,
+  { re: rx(`(?:^|\\s)dia\\s+(\\d{1,2})${B}`),
     fn: (m) => {
       const t = today();
-      const dt = validDate(t.getFullYear(), t.getMonth(), +m[1]);
+      const dt = validDate(t.getFullYear(), t.getMonth(), Number(m[1]));
       if (dt && dt >= t) return dt;
       const n = new Date(t.getFullYear(), t.getMonth() + 1, 1);
-      return validDate(n.getFullYear(), n.getMonth(), +m[1]);
+      return validDate(n.getFullYear(), n.getMonth(), Number(m[1]));
     } },
 ];
 
+// Última ocorrência de uma regra no texto, sem sobrepor a zona já usada (avoid).
+function lastMatch(re, norm, avoid) {
+  const g = new RegExp(re.source, 'g');
+  let m, best = null;
+  while ((m = g.exec(norm))) {
+    const start = m.index + (/^\s/.test(m[0]) ? 1 : 0);
+    const end = m.index + m[0].length;
+    if (!avoid || end <= avoid[0] || start >= avoid[1]) best = { m, start, end };
+    if (g.lastIndex === m.index) g.lastIndex++;
+  }
+  return best;
+}
+
+const CONNECTOR_END = /(?:^|[\s,;–-])(?:de|do|da|no|na|as|a|para|pelas|pela|em|ate|e|ao|dia)[\s,;–-]*$/;
+function cleanTitle(t, capitalize) {
+  t = t.replace(/\s{2,}/g, ' ').trim();
+  for (let i = 0; i < 4; i++) {
+    const m = deaccent(t).match(CONNECTOR_END);
+    if (!m || m.index === 0) break;
+    t = t.slice(0, m.index).trim();
+  }
+  t = t.replace(/[\s,;:–-]+$/, '').replace(/^[\s,;:–-]+/, '').replace(/\s+([,;.])/g, '$1');
+  return capitalize ? t.charAt(0).toUpperCase() + t.slice(1) : t;
+}
+
 function parseQuick(text) {
-  let cut = text.length, date = null, time = null;
-  for (let round = 0; round < 3; round++) {
-    while (cut > 0 && /[\s,;–-]/.test(text[cut - 1])) cut--;
-    const norm = deaccent(text.slice(0, cut));
-    let hit = false;
-    if (!time) {
-      for (const r of TIME_RULES) {
-        const m = norm.match(r.re);
-        if (!m) continue;
-        const [h, mi] = r.fn(m);
-        if (h < 24 && mi < 60) { time = `${pad(h)}:${pad(mi)}`; cut = m.index; hit = true; }
-        break;
-      }
+  const norm = deaccent(text);
+  let time = null, date = null;
+  const spans = [];
+  for (const r of TIME_RULES) {
+    const hit = lastMatch(r.re, norm);
+    if (!hit) continue;
+    const v = r.fn(hit.m);
+    if (!v || v.h > 23 || v.mi > 59) continue;
+    time = `${pad(v.h)}:${pad(v.mi)}`;
+    if (v.date) date = v.date;
+    spans.push([hit.start, hit.end]);
+    break;
+  }
+  if (!date) {
+    for (const r of DATE_RULES) {
+      const hit = lastMatch(r.re, norm, spans[0]);
+      if (!hit) continue;
+      const d = r.fn(hit.m);
+      if (!d) continue;
+      date = d;
+      spans.push([hit.start, hit.end]);
+      break;
     }
-    if (!hit && !date) {
-      for (const r of DATE_RULES) {
-        const m = norm.match(r.re);
-        if (!m) continue;
-        const d = r.fn(m);
-        if (d) { date = d; cut = m.index; hit = true; }
-        break;
-      }
-    }
-    if (!hit) break;
   }
   if (!date && !time) return null;
-  const title = text.slice(0, cut).replace(/[\s,;:–-]+$/, '').trim();
+  let rest = text;
+  [...spans].sort((a, b) => b[0] - a[0]).forEach(([s, e]) => { rest = `${rest.slice(0, s)} ${rest.slice(e)}`; });
+  const title = cleanTitle(rest, spans.some(([s]) => s <= 1) || /^[A-ZÀ-Ý]/.test(text));
   if (!title) return null;
-  if (!date) date = today();
+  if (!date) {
+    // Só a hora: se já passou hoje, fica para amanhã.
+    date = time && time <= hm(new Date()) ? addDays(today(), 1) : today();
+  }
   const day = dayName(date);
   const label = (['Hoje', 'Amanhã'].includes(day) ? day : fmtDay(date, { weekday: 'short', day: 'numeric', month: 'short' })) + (time ? ` · ${time}` : '');
   return { title, date, time, label };
@@ -1282,59 +1346,101 @@ function renderPage() {
   if (!$('#page-status').textContent) setPageStatus(state.driveOk ? '' : 'só neste dispositivo');
 }
 
+/* --- editor formatado (contenteditable): menções como chips enquanto escreves --- */
+function lineClass(line) {
+  if (/^#{1,3} /.test(line)) return 'l-h';
+  if (/^\s*[-*] \[(x|X)\]/.test(line)) return 'l-todo done';
+  if (/^\s*[-*] \[ \]/.test(line)) return 'l-todo';
+  if (/^\s*[-*] /.test(line)) return 'l-li';
+  return '';
+}
+function chipEl(kind, id, title) {
+  const item = kind === 't' ? findTask(id) : findEvent(id);
+  const label = item ? (kind === 't' ? item.title : item.summary || title) : title;
+  return `<span class="mention${item ? '' : ' gone'}" contenteditable="false" data-k="${kind}" data-id="${esc(id)}" data-title="${esc(label)}">${kind === 't' ? '☑' : '📅'} ${esc(label)}</span>`;
+}
+function mdToEditorHtml(src) {
+  return src.split('\n').map((line) => {
+    const html = esc(line).replace(/@\[([^\]\n]+)\]\((t|e):([^)\s]+)\)/g, (_, title, k, id) => {
+      // o texto já foi escapado: desfazemos o escape só para guardar o título/id nos atributos
+      const un = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+      return chipEl(k, decodeURIComponent(un(id)), un(title));
+    });
+    return `<div class="${lineClass(line)}">${html || '<br>'}</div>`;
+  }).join('');
+}
+function serializeEditor(root) {
+  let out = '';
+  const walk = (node) => {
+    for (const n of node.childNodes) {
+      if (n.nodeType === 3) out += n.nodeValue.replace(/ /g, ' ');
+      else if (n.nodeType === 1) {
+        if (n.classList.contains('mention')) out += mentionText(n.dataset.k, n.dataset.id, n.dataset.title).trimEnd();
+        else if (n.tagName === 'BR') out += '\n';
+        else if (n.tagName === 'DIV' || n.tagName === 'P') {
+          if (out && !out.endsWith('\n')) out += '\n';
+          walk(n);
+          if (!out.endsWith('\n')) out += '\n';
+        } else walk(n);
+      }
+    }
+  };
+  walk(root);
+  return out.replace(/\n$/, '');
+}
+function styleLines() {
+  for (const el of $('#page-text').children) {
+    if (el.tagName === 'DIV') el.className = lineClass(el.textContent);
+  }
+}
+function caretToEnd(el) {
+  const r = document.createRange();
+  r.selectNodeContents(el);
+  r.collapse(false);
+  const s = getSelection();
+  s.removeAllRanges();
+  s.addRange(r);
+}
+
 function setEditing(on) {
   const pg = state.page;
   if (!pg) return;
   pg.editing = on;
   hideMentionBox();
   if (on) {
-    const ta = $('#page-text');
-    ta.value = pageContent(pg.key);
+    const ed = $('#page-text');
+    ed.innerHTML = mdToEditorHtml(pageContent(pg.key));
     renderPage();
-    ta.focus();
-    ta.setSelectionRange(ta.value.length, ta.value.length);
-    autoGrow();
+    ed.focus();
+    caretToEnd(ed);
   } else {
     renderPage();
   }
 }
 
-function autoGrow() {
-  const ta = $('#page-text');
-  ta.style.height = 'auto';
-  ta.style.height = Math.max(220, ta.scrollHeight + 4) + 'px';
+function currentLineEl() {
+  const ed = $('#page-text');
+  const s = getSelection();
+  if (!s.rangeCount) return null;
+  let n = s.anchorNode;
+  while (n && n.parentNode !== ed) n = n.parentNode;
+  return n;
 }
-
-function onPageViewClick(e) {
-  const cb = e.target.closest('[data-line]');
-  if (cb) {
-    const lines = pageContent(state.page.key).split('\n');
-    const i = Number(cb.dataset.line);
-    lines[i] = lines[i].replace(/\[( |x|X)\]/, (m, c) => (c === ' ' ? '[x]' : '[ ]'));
-    setPageContent(state.page.key, lines.join('\n'));
-    renderPage();
-    return;
-  }
-  if (e.target.closest('button, a')) return;
-  setEditing(true);
-}
-
-/* --- editor: barra de formatação, @menções e @add --- */
 function insertAtLineStart(prefix) {
-  const ta = $('#page-text');
-  const pos = ta.selectionStart;
-  const start = ta.value.lastIndexOf('\n', pos - 1) + 1;
-  ta.value = ta.value.slice(0, start) + prefix + ta.value.slice(start);
-  ta.focus();
-  ta.setSelectionRange(pos + prefix.length, pos + prefix.length);
-  onPageInput();
-}
-function insertAtCaret(text) {
-  const ta = $('#page-text');
-  const s = ta.selectionStart, e = ta.selectionEnd;
-  ta.value = ta.value.slice(0, s) + text + ta.value.slice(e);
-  ta.focus();
-  ta.setSelectionRange(s + text.length, s + text.length);
+  const ed = $('#page-text');
+  ed.focus();
+  let line = currentLineEl();
+  if (!line) { ed.insertAdjacentHTML('beforeend', '<div><br></div>'); line = ed.lastChild; }
+  if (line.nodeType === 3) { const d = document.createElement('div'); ed.insertBefore(d, line); d.appendChild(line); line = d; }
+  const r = document.createRange();
+  r.setStart(line, 0);
+  r.collapse(true);
+  const s = getSelection();
+  s.removeAllRanges();
+  s.addRange(r);
+  document.execCommand('insertText', false, prefix);
+  if (line.lastChild && line.lastChild.tagName === 'BR' && line.childNodes.length > 1) line.lastChild.remove();
+  caretToEnd(line);
   onPageInput();
 }
 function onToolbarClick(e) {
@@ -1343,9 +1449,10 @@ function onToolbarClick(e) {
   e.preventDefault();
   const v = b.dataset.ins;
   if (v === '@') {
-    const ta = $('#page-text');
-    const before = ta.value.slice(0, ta.selectionStart);
-    insertAtCaret(before && !/\s$/.test(before) ? ' @' : '@');
+    $('#page-text').focus();
+    const ctx = textBeforeCaret();
+    document.execCommand('insertText', false, ctx && ctx.text && !/\s$/.test(ctx.text) ? ' @' : '@');
+    onPageInput();
   } else insertAtLineStart(v);
 }
 
@@ -1365,52 +1472,70 @@ function mentionCandidates(q, groupName) {
   return items.slice(0, 6);
 }
 
+// Texto antes do cursor dentro do nó de texto atual (as menções partem o texto em nós diferentes).
+function textBeforeCaret() {
+  const s = getSelection();
+  if (!s.rangeCount || !s.isCollapsed) return null;
+  const node = s.anchorNode;
+  if (!node || node.nodeType !== 3 || !$('#page-text').contains(node)) return { node: null, offset: 0, text: '' };
+  return { node, offset: s.anchorOffset, text: node.nodeValue.slice(0, s.anchorOffset).replace(/ /g, ' ') };
+}
+
 function onPageInput() {
   const pg = state.page;
-  if (!pg) return;
-  const ta = $('#page-text');
-  setPageContent(pg.key, ta.value);
-  autoGrow();
-  const before = ta.value.slice(0, ta.selectionStart);
-  const line = before.slice(before.lastIndexOf('\n') + 1);
+  if (!pg || !pg.editing) return;
+  const ed = $('#page-text');
+  styleLines();
+  setPageContent(pg.key, serializeEditor(ed));
+  const ctx = textBeforeCaret();
   const box = $('#mention-box');
   let m;
-  if ((m = line.match(/(?:^|\s)@add\s+(.+)$/i))) {
+  if (ctx && ctx.node && (m = ctx.text.match(/(?:^|\s)@add\s+(.+)$/i))) {
     const text = m[1].trim();
     const r = parseQuick(text);
-    state.mention = { type: 'add', start: before.lastIndexOf('@'), text };
+    state.mention = { type: 'add', node: ctx.node, start: ctx.text.lastIndexOf('@'), end: ctx.offset, text };
     const g = pageGroup(pg.key);
     box.innerHTML = `<button type="button" class="mb-item create" data-create>
       <span>➕</span><span><b>Criar tarefa “${esc(r ? r.title : text)}”</b>
       <small>${r ? esc(r.label) + ' · ' : ''}${g ? 'grupo ' + esc(g) + ' · ' : ''}toca ou carrega Enter</small></span></button>`;
     box.classList.remove('hidden');
-  } else if ((m = line.match(/(?:^|\s)@([^\s@]{0,30})$/))) {
+  } else if (ctx && ctx.node && (m = ctx.text.match(/(?:^|\s)@([^\s@]{0,30})$/))) {
     const q = m[1];
     const list = mentionCandidates(q, pageGroup(pg.key));
-    state.mention = { type: 'mention', start: before.length - q.length - 1 };
+    state.mention = { type: 'mention', node: ctx.node, start: ctx.offset - q.length - 1, end: ctx.offset };
     box.innerHTML = list.map((x) => `<button type="button" class="mb-item" data-pick="${x.kind}" data-pid="${esc(x.id)}" data-ptitle="${esc(x.title)}">
         <span>${x.kind === 't' ? '☑' : '📅'}</span><span><b>${esc(x.title)}</b><small>${esc(x.sub)}${x.group ? ' · ' + esc(x.group) : ''}</small></span></button>`).join('')
-      + `<div class="mb-hint">Escreve <b>@add</b> e o texto para criar uma tarefa nova</div>`;
+      + '<div class="mb-hint">Escreve <b>@add</b> e o texto para criar uma tarefa nova</div>';
     box.classList.remove('hidden');
   } else {
     hideMentionBox();
   }
 }
 
-function replaceMention(text) {
-  const ta = $('#page-text');
+function replaceMention(kind, id, title) {
   const ctx = state.mention;
-  if (!ctx) return;
-  const caret = ta.selectionStart;
-  ta.value = ta.value.slice(0, ctx.start) + text + ta.value.slice(caret);
-  const pos = ctx.start + text.length;
-  ta.focus();
-  ta.setSelectionRange(pos, pos);
+  if (!ctx || !ctx.node || !ctx.node.isConnected) { hideMentionBox(); return; }
+  const r = document.createRange();
+  r.setStart(ctx.node, Math.max(0, ctx.start));
+  r.setEnd(ctx.node, Math.min(ctx.node.nodeValue.length, ctx.end));
+  r.deleteContents();
+  const tmp = document.createElement('div');
+  tmp.innerHTML = chipEl(kind, id, title);
+  const chip = tmp.firstChild;
+  const space = document.createTextNode(' ');
+  r.insertNode(space);
+  r.insertNode(chip);
+  const s = getSelection();
+  const after = document.createRange();
+  after.setStart(space, 1);
+  after.collapse(true);
+  s.removeAllRanges();
+  s.addRange(after);
   hideMentionBox();
-  setPageContent(state.page.key, ta.value);
-  autoGrow();
+  $('#page-text').focus();
+  onPageInput();
 }
-const mentionText = (kind, id, title) => `@[${title.replace(/[\]\n]/g, ' ').trim()}](${kind}:${enc(id)}) `;
+const mentionText = (kind, id, title) => `@[${String(title).replace(/[\]\n]/g, ' ').trim()}](${kind}:${enc(id)}) `;
 
 async function createFromAdd() {
   const ctx = state.mention;
@@ -1424,7 +1549,7 @@ async function createFromAdd() {
     const t = await api(`${TASKS}/lists/@default/tasks`, { method: 'POST', body: JSON.stringify(body) });
     state.tasks.push(t);
     saveCache();
-    replaceMention(mentionText('t', t.id, t.title));
+    replaceMention('t', t.id, t.title);
     toast(`Tarefa criada${r ? ' para ' + r.label : ''} ✓`);
   } catch (err) { fail(err); }
 }
@@ -1434,12 +1559,32 @@ function onMentionBoxClick(e) {
   if (!b) return;
   e.preventDefault();
   if (b.dataset.create !== undefined) createFromAdd();
-  else if (b.dataset.pick) replaceMention(mentionText(b.dataset.pick, b.dataset.pid, b.dataset.ptitle));
+  else if (b.dataset.pick) replaceMention(b.dataset.pick, b.dataset.pid, b.dataset.ptitle);
 }
 
 function onPageKeydown(e) {
   if (e.key === 'Enter' && state.mention && state.mention.type === 'add') { e.preventDefault(); createFromAdd(); }
   else if (e.key === 'Escape' && state.mention) hideMentionBox();
+}
+
+function onPagePaste(e) {
+  e.preventDefault();
+  const text = (e.clipboardData || window.clipboardData).getData('text/plain');
+  document.execCommand('insertText', false, text);
+}
+
+function onPageViewClick(e) {
+  const cb = e.target.closest('[data-line]');
+  if (cb) {
+    const lines = pageContent(state.page.key).split('\n');
+    const i = Number(cb.dataset.line);
+    lines[i] = lines[i].replace(/\[( |x|X)\]/, (m, c) => (c === ' ' ? '[x]' : '[ ]'));
+    setPageContent(state.page.key, lines.join('\n'));
+    renderPage();
+    return;
+  }
+  if (e.target.closest('button, a')) return;
+  setEditing(true);
 }
 
 function openMention(kind, id) {
@@ -1508,6 +1653,8 @@ function init() {
   $('#page-view').addEventListener('click', onPageViewClick);
   $('#page-text').addEventListener('input', onPageInput);
   $('#page-text').addEventListener('keydown', onPageKeydown);
+  $('#page-text').addEventListener('paste', onPagePaste);
+  $('#page-text').addEventListener('keyup', (e) => { if (e.key.startsWith('Arrow')) onPageInput(); });
   $('#page-text').addEventListener('click', onPageInput);
   $('#md-toolbar').addEventListener('mousedown', (e) => e.preventDefault());
   $('#md-toolbar').addEventListener('click', onToolbarClick);
