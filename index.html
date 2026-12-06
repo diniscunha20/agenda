@@ -12,10 +12,10 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="config.js?v=4"></script>
-<script src="app.js?v=4" defer></script>
+<script src="config.js?v=5"></script>
+<script src="app.js?v=5" defer></script>
 </head>
 <body>
 <header class="top">
@@ -65,6 +65,37 @@
     </div>
   </header>
   <div id="detail-body"></div>
+</section>
+
+<!-- Página (estilo Notion) de um grupo ou tarefa -->
+<section id="page" class="panel hidden" aria-label="Página">
+  <header class="panel-top">
+    <button type="button" id="page-back" class="icon-btn" aria-label="Voltar">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+    </button>
+    <span id="page-status" class="page-status"></span>
+    <button type="button" id="page-mode" class="pill-btn">Editar</button>
+  </header>
+  <div class="page-wrap">
+    <p class="eyebrow" id="page-kind"></p>
+    <h2 id="page-title" class="page-title"></h2>
+    <div id="page-drive" class="d-card drive-banner hidden">
+      <p id="page-drive-text" class="small"></p>
+      <button type="button" id="page-drive-btn" class="primary">Autorizar Google Drive</button>
+    </div>
+    <div id="page-view" class="md"></div>
+    <div id="page-edit" class="hidden">
+      <div id="md-toolbar" class="md-toolbar">
+        <button type="button" data-ins="- [ ] ">☐ Tarefa</button>
+        <button type="button" data-ins="## ">Título</button>
+        <button type="button" data-ins="- ">• Lista</button>
+        <button type="button" data-ins="@">@ Mencionar</button>
+      </div>
+      <div id="mention-box" class="mention-box hidden"></div>
+      <textarea id="page-text" spellcheck="true" placeholder="Escreve à vontade… Usa @ para mencionar uma tarefa ou evento, ou @add para criar uma tarefa."></textarea>
+    </div>
+    <div id="page-items" class="page-items"></div>
+  </div>
 </section>
 
 <!-- Criar / editar -->

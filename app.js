@@ -4,7 +4,11 @@ const SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
   'https://www.googleapis.com/auth/tasks',
+  'https://www.googleapis.com/auth/drive.appdata',
 ].join(' ');
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+const DRIVE = 'https://www.googleapis.com/drive/v3';
+const DRIVE_UP = 'https://www.googleapis.com/upload/drive/v3';
 const CAL = 'https://www.googleapis.com/calendar/v3';
 const TASKS = 'https://tasks.googleapis.com/tasks/v1';
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -21,6 +25,10 @@ const state = {
   formGroup: '',      // grupo escolhido no formulário
   editTaskTime: '',
   newGroupColor: PALETTE[0],
+  pages: {},          // key ("group:Nome" | "task:id") -> { id, content, updated, dirty }
+  page: null,         // { key, editing }
+  driveOk: false, driveErr: '',
+  mention: null,      // contexto do @ no editor
 };
 let tokenClient = null;
 
@@ -309,9 +317,12 @@ function onToken(resp) {
   }
   state.token = resp.access_token;
   state.expires = Date.now() + (Number(resp.expires_in) - 60) * 1000;
-  store.set('auth', { token: state.token, expires: state.expires });
+  state.driveOk = google.accounts.oauth2.hasGrantedAllScopes(resp, DRIVE_SCOPE);
+  state.driveErr = state.driveOk ? '' : 'scope';
+  store.set('auth', { token: state.token, expires: state.expires, scope: resp.scope || '' });
   store.set('authed', true);
   showApp();
+  if (state.page) renderPage();
   loadAll();
 }
 
@@ -412,6 +423,7 @@ async function loadAll() {
   } finally {
     setLoading(false);
   }
+  loadPages();
 }
 
 async function completeTask(id) {
@@ -536,31 +548,50 @@ function render() {
   renderGroupBar();
   if (!state.loaded) return;
   const fn = { today: renderToday, week: renderWeek, tasks: renderTasks }[state.view];
-  $('#content').innerHTML = fn();
+  $('#content').innerHTML = (state.group ? groupPageCard(state.group) : '') + fn();
 }
 
 /* ---------- página de detalhes ---------- */
 const findEvent = (key) => state.events.find((e) => evKey(e) === key);
 const findTask = (id) => state.tasks.find((t) => t.id === id);
 
+/* Painéis empilhados (detalhes, página) com suporte ao botão "voltar" do telemóvel. */
+const panels = [];
+let ignorePops = 0;
+function showPanel(id) {
+  const idx = panels.indexOf(id);
+  if (idx !== -1) {
+    const n = panels.length - 1 - idx;
+    if (n > 0) { ignorePops++; history.go(-n); for (let i = 0; i < n; i++) hideTopPanel(); }
+  } else {
+    panels.push(id);
+    history.pushState({ panel: id }, '');
+  }
+  const el = $('#' + id);
+  el.style.zIndex = String(30 + panels.indexOf(id));
+  el.classList.remove('hidden');
+  el.scrollTop = 0;
+  document.body.classList.add('noscroll');
+}
+function hideTopPanel() {
+  const id = panels.pop();
+  if (!id) return;
+  $('#' + id).classList.add('hidden');
+  if (id === 'detail') state.detail = null;
+  if (id === 'page') onPageHidden();
+  if (!panels.length) document.body.classList.remove('noscroll');
+}
+function closeTopPanel() { if (panels.length) history.back(); }
+
 function openDetail(kind, key) {
   state.detail = { kind, key };
   renderDetail();
-  const p = $('#detail');
-  p.classList.remove('hidden');
-  p.scrollTop = 0;
-  document.body.classList.add('noscroll');
-  if (!history.state || !history.state.detail) history.pushState({ detail: true }, '');
+  showPanel('detail');
 }
 function hideDetail() {
-  state.detail = null;
-  $('#detail').classList.add('hidden');
-  document.body.classList.remove('noscroll');
+  if (panels[panels.length - 1] === 'detail') closeTopPanel();
 }
-function closeDetail() {
-  if (history.state && history.state.detail) history.back();
-  else hideDetail();
-}
+function closeDetail() { hideDetail(); }
 
 const STATUS = { accepted: ['✓', 'Vai'], declined: ['✕', 'Não vai'], tentative: ['?', 'Talvez'], needsAction: ['•', 'Sem resposta'] };
 
@@ -617,6 +648,7 @@ function eventDetailHtml(e) {
     ${organizer ? `<div class="d-row"><span>👤</span><span>Organizado por ${esc(organizer)}</span></div>` : ''}
   </section>
   ${desc ? `<section class="d-card"><h3>Descrição</h3><p class="d-desc">${linkify(desc)}</p></section>` : ''}
+  ${backlinksHtml('e', evKey(e), 'Mencionado em')}
   ${guests.length ? `<section class="d-card"><h3>Convidados (${guests.length})</h3>${guests.map((a) => {
     const [icon, label] = STATUS[a.responseStatus] || STATUS.needsAction;
     return `<div class="d-guest"><span class="st st-${esc(a.responseStatus || 'needsAction')}" title="${label}">${icon}</span>
@@ -639,6 +671,8 @@ function taskDetailHtml(t) {
   </div>
   <button type="button" class="d-btn primary" id="d-complete">✓ Marcar como feita</button>
   <section class="d-card"><h3>Grupo</h3><div class="chips">${groupChips(m.group, 'settaskgroup')}</div></section>
+  ${taskPageCard(t)}
+  ${backlinksHtml('t', t.id, 'Mencionada em')}
   ${m.notes ? `<section class="d-card"><h3>Notas</h3><p class="d-desc">${linkify(m.notes)}</p></section>` : ''}`;
 }
 
@@ -1036,6 +1070,386 @@ async function onSubmit(ev) {
   }
 }
 
+/* ---------- páginas (estilo Notion), guardadas na Google Drive ---------- */
+// Cada página é um ficheiro JSON na pasta escondida da app na Drive (appDataFolder),
+// com o nome igual à chave: "group:Nome" ou "task:<id>". Também fica uma cópia local.
+state.pages = store.get('pages') || {};
+const savePagesLocal = () => store.set('pages', state.pages);
+
+async function loadPages() {
+  if (!state.driveOk || !tokenValid()) return;
+  try {
+    const d = await api(`${DRIVE}/files?spaces=appDataFolder&fields=files(id,name,modifiedTime)&pageSize=1000`);
+    await Promise.all((d.files || []).map(async (f) => {
+      const p = state.pages[f.name];
+      const mod = Date.parse(f.modifiedTime);
+      if (p && p.dirty) { p.id = p.id || f.id; return; }
+      if (p && p.id === f.id && p.updated >= mod) return;
+      const data = await api(`${DRIVE}/files/${enc(f.id)}?alt=media`);
+      state.pages[f.name] = { id: f.id, content: (data && data.content) || '', updated: mod };
+    }));
+    savePagesLocal();
+    Object.keys(state.pages).forEach((k) => { if (state.pages[k].dirty) syncPage(k); });
+    render();
+    renderDetail();
+    if (state.page && !state.page.editing) renderPage();
+  } catch (err) {
+    if (err.message === 'auth') return;
+    state.driveOk = false;
+    state.driveErr = err.message;
+    if (state.page) renderPage();
+  }
+}
+
+async function syncPage(key) {
+  const p = state.pages[key];
+  if (!p || !state.driveOk) return;
+  if (p.syncing) { p.again = true; return; }
+  p.syncing = true;
+  setPageStatus('a guardar…');
+  const body = JSON.stringify({ key, content: p.content, updated: Date.now() });
+  try {
+    let f;
+    if (p.id) {
+      f = await api(`${DRIVE_UP}/files/${enc(p.id)}?uploadType=media&fields=id,modifiedTime`, { method: 'PATCH', body });
+    } else {
+      const b = 'agenda' + Math.random().toString(36).slice(2);
+      const meta = JSON.stringify({ name: key, parents: ['appDataFolder'], mimeType: 'application/json' });
+      const multipart = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${b}--`;
+      f = await api(`${DRIVE_UP}/files?uploadType=multipart&fields=id,modifiedTime`, {
+        method: 'POST', body: multipart, headers: { 'Content-Type': `multipart/related; boundary=${b}` },
+      });
+    }
+    p.id = f.id;
+    p.updated = Date.parse(f.modifiedTime);
+    if (!p.again) p.dirty = false;
+    savePagesLocal();
+    setPageStatus('guardado na Drive ✓');
+  } catch (err) {
+    if (err.message !== 'auth') { state.driveOk = false; state.driveErr = err.message; if (state.page) renderPage(); }
+  } finally {
+    p.syncing = false;
+    if (p.again) { p.again = false; syncPage(key); }
+  }
+}
+
+let pageTimer;
+function setPageContent(key, content) {
+  const p = state.pages[key] || (state.pages[key] = { content: '' });
+  p.content = content;
+  p.dirty = true;
+  savePagesLocal();
+  clearTimeout(pageTimer);
+  if (state.driveOk) { setPageStatus('a escrever…'); pageTimer = setTimeout(() => syncPage(key), 1000); }
+  else setPageStatus('guardado só neste dispositivo');
+}
+
+function setPageStatus(text) {
+  if (state.page) $('#page-status').textContent = text;
+}
+
+const pageContent = (key) => (state.pages[key] && state.pages[key].content) || '';
+function pageTitle(key) {
+  if (key.startsWith('group:')) return key.slice(6);
+  if (key.startsWith('task:')) { const t = findTask(key.slice(5)); return t ? t.title : 'Tarefa'; }
+  return key;
+}
+function pageGroup(key) {
+  if (key.startsWith('group:')) return key.slice(6);
+  const t = key.startsWith('task:') && findTask(key.slice(5));
+  return t ? taskMeta(t).group : '';
+}
+
+/* --- markdown simples: títulos, listas, caixas de verificação, negrito, links e menções --- */
+function mentionChip(kind, rawId, title) {
+  const id = decodeURIComponent(rawId);
+  const item = kind === 't' ? findTask(id) : findEvent(id);
+  const label = item ? (kind === 't' ? item.title : item.summary || title) : title;
+  return `<button type="button" class="mention${item ? '' : ' gone'}" data-mention="${kind}" data-mid="${esc(id)}">${kind === 't' ? '☑' : '📅'} ${esc(label)}</button>`;
+}
+function mdInline(s) {
+  const tokens = [];
+  // As menções saem primeiro, para os links e o negrito não lhes tocarem.
+  let h = s.replace(/@\[([^\]\n]+)\]\((t|e):([^)\s]+)\)/g, (_, title, k, id) => { tokens.push(mentionChip(k, id, title)); return `\u0000${tokens.length - 1}\u0000`; });
+  h = esc(h)
+    .replace(/https?:\/\/[^\s<\u0000]+/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`)
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  return h.replace(/\u0000(\d+)\u0000/g, (_, i) => tokens[+i]);
+}
+function renderMd(src, interactive = true) {
+  const out = [];
+  let list = false;
+  const closeList = () => { if (list) { out.push('</ul>'); list = false; } };
+  src.split('\n').forEach((line, i) => {
+    let m;
+    if ((m = line.match(/^\s*[-*] \[( |x|X)\] ?(.*)$/))) {
+      if (!list) { out.push('<ul>'); list = true; }
+      const done = m[1] !== ' ';
+      out.push(`<li class="todo${done ? ' done' : ''}"><button type="button" class="cb" ${interactive ? `data-line="${i}"` : 'disabled'} aria-label="Marcar"></button><span>${mdInline(m[2])}</span></li>`);
+    } else if ((m = line.match(/^\s*[-*] (.*)$/))) {
+      if (!list) { out.push('<ul>'); list = true; }
+      out.push(`<li class="bullet"><span>${mdInline(m[1])}</span></li>`);
+    } else {
+      closeList();
+      if ((m = line.match(/^(#{1,3}) (.*)$/))) out.push(`<h${m[1].length + 2}>${mdInline(m[2])}</h${m[1].length + 2}>`);
+      else if (!line.trim()) out.push('<div class="sp"></div>');
+      else out.push(`<p>${mdInline(line)}</p>`);
+    }
+  });
+  closeList();
+  return out.join('');
+}
+
+/* --- cartões que levam às páginas --- */
+function groupPageCard(name) {
+  const key = `group:${name}`;
+  const first = pageContent(key).split('\n').find((l) => l.trim()) || 'Brainstorm, ponto de situação, próximos passos…';
+  return `<button type="button" class="page-card" data-open-page="${esc(key)}" style="--c:${safeColor(groupColor(name))}">
+    <span class="pc-icon">📝</span>
+    <span class="pc-body"><b>Página de ${esc(name)}</b><small>${esc(first.replace(/@\[([^\]]+)\]\([^)]+\)/g, '@$1').replace(/^[#\-*\s[\]x]+/i, ''))}</small></span>
+    <span class="chev">›</span></button>`;
+}
+function taskPageCard(t) {
+  const key = `task:${t.id}`;
+  const content = pageContent(key).trim();
+  return `<section class="d-card"><h3>Página da tarefa</h3>
+    ${content ? `<div class="md md-preview">${renderMd(content.split('\n').slice(0, 8).join('\n'), false)}</div>` : '<p class="d-muted small">Um sítio para pensares como vais avançar, apontar ideias e o ponto de situação.</p>'}
+    <button type="button" class="d-btn inline" data-open-page="${esc(key)}">📝 ${content ? 'Abrir página' : 'Começar a escrever'}</button></section>`;
+}
+function backlinks(kind, id) {
+  const needle = `](${kind}:${enc(id)})`;
+  return Object.keys(state.pages).filter((k) => pageContent(k).includes(needle));
+}
+function backlinksHtml(kind, id, label) {
+  const links = backlinks(kind, id);
+  if (!links.length) return '';
+  return `<section class="d-card"><h3>${label}</h3><div class="chips">${links.map((k) =>
+    `<button type="button" class="chip" data-open-page="${esc(k)}">📝 ${esc(pageTitle(k))}</button>`).join('')}</div></section>`;
+}
+
+/* --- painel da página --- */
+function openPage(key) {
+  state.page = { key, editing: false };
+  hideMentionBox();
+  $('#page-status').textContent = '';
+  renderPage();
+  showPanel('page');
+}
+
+function onPageHidden() {
+  const p = state.page;
+  state.page = null;
+  hideMentionBox();
+  if (p && state.pages[p.key] && state.pages[p.key].dirty) { clearTimeout(pageTimer); syncPage(p.key); }
+  render();
+  renderDetail();
+}
+
+function renderPage() {
+  const pg = state.page;
+  if (!pg) return;
+  const content = pageContent(pg.key);
+  $('#page-kind').textContent = pg.key.startsWith('group:') ? 'Página do grupo' : 'Página da tarefa';
+  $('#page-title').textContent = pageTitle(pg.key);
+  $('#page-mode').textContent = pg.editing ? 'Concluir' : 'Editar';
+  $('#page-view').classList.toggle('hidden', pg.editing);
+  $('#page-edit').classList.toggle('hidden', !pg.editing);
+  if (!pg.editing) {
+    $('#page-view').innerHTML = content.trim()
+      ? renderMd(content)
+      : '<p class="d-muted page-empty">Página vazia. Toca aqui para começar a escrever.<br><br>Dica: escreve <b>@</b> para mencionar uma tarefa ou evento, ou <b>@add</b> seguido do texto para criar uma tarefa (ex.: “@add Rever capítulo 2 sexta 15h”).</p>';
+  }
+  const banner = $('#page-drive');
+  banner.classList.toggle('hidden', state.driveOk);
+  if (!state.driveOk) {
+    $('#page-drive-text').textContent = state.driveErr && state.driveErr !== 'scope'
+      ? `Não foi possível usar a Google Drive (${state.driveErr}). Por agora, a página fica guardada só neste dispositivo.`
+      : 'Para guardares as páginas na Google Drive (e as veres no telemóvel e no PC), a app precisa de uma nova autorização. Até lá, ficam só neste dispositivo.';
+  }
+  // Por baixo: tarefas e eventos do grupo (página de grupo) ou ligações (página de tarefa)
+  let items = '';
+  if (pg.key.startsWith('group:')) {
+    const name = pg.key.slice(6);
+    const tasks = state.tasks.filter((t) => taskMeta(t).group === name);
+    const evs = state.events.filter((e) => evMeta(e).group === name);
+    items = group('Tarefas do grupo', tasks.length ? tasks.map((t) => taskHtml(t)).join('') : empty('Nenhuma tarefa neste grupo.'), tasks.length)
+      + (evs.length ? group('Próximos eventos', evs.map((e) => eventHtml(e, evStart(e))).join(''), evs.length) : '');
+  } else {
+    const t = findTask(pg.key.slice(5));
+    if (t) items = `<button type="button" class="d-btn" data-task-open="${esc(t.id)}">Ver detalhes da tarefa</button>`;
+  }
+  $('#page-items').innerHTML = items;
+  if (!$('#page-status').textContent) setPageStatus(state.driveOk ? '' : 'só neste dispositivo');
+}
+
+function setEditing(on) {
+  const pg = state.page;
+  if (!pg) return;
+  pg.editing = on;
+  hideMentionBox();
+  if (on) {
+    const ta = $('#page-text');
+    ta.value = pageContent(pg.key);
+    renderPage();
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    autoGrow();
+  } else {
+    renderPage();
+  }
+}
+
+function autoGrow() {
+  const ta = $('#page-text');
+  ta.style.height = 'auto';
+  ta.style.height = Math.max(220, ta.scrollHeight + 4) + 'px';
+}
+
+function onPageViewClick(e) {
+  const cb = e.target.closest('[data-line]');
+  if (cb) {
+    const lines = pageContent(state.page.key).split('\n');
+    const i = Number(cb.dataset.line);
+    lines[i] = lines[i].replace(/\[( |x|X)\]/, (m, c) => (c === ' ' ? '[x]' : '[ ]'));
+    setPageContent(state.page.key, lines.join('\n'));
+    renderPage();
+    return;
+  }
+  if (e.target.closest('button, a')) return;
+  setEditing(true);
+}
+
+/* --- editor: barra de formatação, @menções e @add --- */
+function insertAtLineStart(prefix) {
+  const ta = $('#page-text');
+  const pos = ta.selectionStart;
+  const start = ta.value.lastIndexOf('\n', pos - 1) + 1;
+  ta.value = ta.value.slice(0, start) + prefix + ta.value.slice(start);
+  ta.focus();
+  ta.setSelectionRange(pos + prefix.length, pos + prefix.length);
+  onPageInput();
+}
+function insertAtCaret(text) {
+  const ta = $('#page-text');
+  const s = ta.selectionStart, e = ta.selectionEnd;
+  ta.value = ta.value.slice(0, s) + text + ta.value.slice(e);
+  ta.focus();
+  ta.setSelectionRange(s + text.length, s + text.length);
+  onPageInput();
+}
+function onToolbarClick(e) {
+  const b = e.target.closest('[data-ins]');
+  if (!b) return;
+  e.preventDefault();
+  const v = b.dataset.ins;
+  if (v === '@') {
+    const ta = $('#page-text');
+    const before = ta.value.slice(0, ta.selectionStart);
+    insertAtCaret(before && !/\s$/.test(before) ? ' @' : '@');
+  } else insertAtLineStart(v);
+}
+
+function hideMentionBox() {
+  state.mention = null;
+  const box = $('#mention-box');
+  if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+}
+
+function mentionCandidates(q, groupName) {
+  const n = deaccent(q);
+  const items = [
+    ...state.tasks.map((t) => ({ kind: 't', id: t.id, title: t.title, group: taskMeta(t).group, sub: t.due ? dayName(taskDue(t)) : 'Tarefa' })),
+    ...state.events.map((e) => ({ kind: 'e', id: evKey(e), title: e.summary || '(sem título)', group: evMeta(e).group, sub: `${dayName(evStart(e))}${e.start.dateTime ? ' ' + hm(evStart(e)) : ''}` })),
+  ].filter((x) => !n || deaccent(x.title).includes(n));
+  items.sort((a, b) => (b.group === groupName) - (a.group === groupName));
+  return items.slice(0, 6);
+}
+
+function onPageInput() {
+  const pg = state.page;
+  if (!pg) return;
+  const ta = $('#page-text');
+  setPageContent(pg.key, ta.value);
+  autoGrow();
+  const before = ta.value.slice(0, ta.selectionStart);
+  const line = before.slice(before.lastIndexOf('\n') + 1);
+  const box = $('#mention-box');
+  let m;
+  if ((m = line.match(/(?:^|\s)@add\s+(.+)$/i))) {
+    const text = m[1].trim();
+    const r = parseQuick(text);
+    state.mention = { type: 'add', start: before.lastIndexOf('@'), text };
+    const g = pageGroup(pg.key);
+    box.innerHTML = `<button type="button" class="mb-item create" data-create>
+      <span>➕</span><span><b>Criar tarefa “${esc(r ? r.title : text)}”</b>
+      <small>${r ? esc(r.label) + ' · ' : ''}${g ? 'grupo ' + esc(g) + ' · ' : ''}toca ou carrega Enter</small></span></button>`;
+    box.classList.remove('hidden');
+  } else if ((m = line.match(/(?:^|\s)@([^\s@]{0,30})$/))) {
+    const q = m[1];
+    const list = mentionCandidates(q, pageGroup(pg.key));
+    state.mention = { type: 'mention', start: before.length - q.length - 1 };
+    box.innerHTML = list.map((x) => `<button type="button" class="mb-item" data-pick="${x.kind}" data-pid="${esc(x.id)}" data-ptitle="${esc(x.title)}">
+        <span>${x.kind === 't' ? '☑' : '📅'}</span><span><b>${esc(x.title)}</b><small>${esc(x.sub)}${x.group ? ' · ' + esc(x.group) : ''}</small></span></button>`).join('')
+      + `<div class="mb-hint">Escreve <b>@add</b> e o texto para criar uma tarefa nova</div>`;
+    box.classList.remove('hidden');
+  } else {
+    hideMentionBox();
+  }
+}
+
+function replaceMention(text) {
+  const ta = $('#page-text');
+  const ctx = state.mention;
+  if (!ctx) return;
+  const caret = ta.selectionStart;
+  ta.value = ta.value.slice(0, ctx.start) + text + ta.value.slice(caret);
+  const pos = ctx.start + text.length;
+  ta.focus();
+  ta.setSelectionRange(pos, pos);
+  hideMentionBox();
+  setPageContent(state.page.key, ta.value);
+  autoGrow();
+}
+const mentionText = (kind, id, title) => `@[${title.replace(/[\]\n]/g, ' ').trim()}](${kind}:${enc(id)}) `;
+
+async function createFromAdd() {
+  const ctx = state.mention;
+  if (!ctx || ctx.type !== 'add' || !state.page) return;
+  const r = parseQuick(ctx.text);
+  const title = r ? r.title : ctx.text;
+  const groupName = pageGroup(state.page.key);
+  const body = { title, notes: buildTaskNotes({ time: r && r.time, group: groupName, notes: '' }) };
+  if (r) body.due = `${ymd(r.date)}T00:00:00.000Z`;
+  try {
+    const t = await api(`${TASKS}/lists/@default/tasks`, { method: 'POST', body: JSON.stringify(body) });
+    state.tasks.push(t);
+    saveCache();
+    replaceMention(mentionText('t', t.id, t.title));
+    toast(`Tarefa criada${r ? ' para ' + r.label : ''} ✓`);
+  } catch (err) { fail(err); }
+}
+
+function onMentionBoxClick(e) {
+  const b = e.target.closest('button');
+  if (!b) return;
+  e.preventDefault();
+  if (b.dataset.create !== undefined) createFromAdd();
+  else if (b.dataset.pick) replaceMention(mentionText(b.dataset.pick, b.dataset.pid, b.dataset.ptitle));
+}
+
+function onPageKeydown(e) {
+  if (e.key === 'Enter' && state.mention && state.mention.type === 'add') { e.preventDefault(); createFromAdd(); }
+  else if (e.key === 'Escape' && state.mention) hideMentionBox();
+}
+
+function openMention(kind, id) {
+  if (kind === 't') {
+    if (findTask(id)) openDetail('task', id);
+    else toast('Esta tarefa já foi concluída ou apagada.');
+  } else if (findEvent(id)) openDetail('event', id);
+  else toast('Este evento já passou, foi apagado ou é para daqui a mais de 7 dias.');
+}
+
 /* ---------- arranque ---------- */
 function init() {
   $('#today-label').textContent = cap(fmtDay(new Date(), { weekday: 'long', day: 'numeric', month: 'long' }));
@@ -1083,14 +1497,48 @@ function init() {
   $('#detail-delete').addEventListener('click', deleteCurrent);
   $('#detail-body').addEventListener('click', onDetailClick);
   $('#detail-body').addEventListener('input', onDetailInput);
-  window.addEventListener('popstate', () => { if (state.detail) hideDetail(); });
+  window.addEventListener('popstate', () => {
+    if (ignorePops) { ignorePops--; return; }
+    hideTopPanel();
+  });
+
+  // Páginas
+  $('#page-back').addEventListener('click', closeTopPanel);
+  $('#page-mode').addEventListener('click', () => setEditing(!state.page.editing));
+  $('#page-view').addEventListener('click', onPageViewClick);
+  $('#page-text').addEventListener('input', onPageInput);
+  $('#page-text').addEventListener('keydown', onPageKeydown);
+  $('#page-text').addEventListener('click', onPageInput);
+  $('#md-toolbar').addEventListener('mousedown', (e) => e.preventDefault());
+  $('#md-toolbar').addEventListener('click', onToolbarClick);
+  $('#mention-box').addEventListener('mousedown', (e) => e.preventDefault());
+  $('#mention-box').addEventListener('click', onMentionBoxClick);
+  $('#page-drive-btn').addEventListener('click', () => {
+    if (!tokenClient) { toast('A carregar o Google… tenta outra vez.'); return; }
+    tokenClient.requestAccessToken({ prompt: 'consent' });
+  });
+  $('#page-items').addEventListener('click', (e) => {
+    const done = e.target.closest('[data-task]');
+    if (done) { done.classList.add('done'); setTimeout(() => { completeTask(done.dataset.task); renderPage(); }, 250); return; }
+    const evb = e.target.closest('[data-ev]');
+    if (evb) { openDetail('event', evb.dataset.ev); return; }
+    const tb = e.target.closest('[data-task-open]');
+    if (tb) openDetail('task', tb.dataset.taskOpen);
+  });
+  // Ligações para páginas e menções, em qualquer sítio da app
+  document.addEventListener('click', (e) => {
+    const op = e.target.closest('[data-open-page]');
+    if (op) { openPage(op.dataset.openPage); return; }
+    const mn = e.target.closest('[data-mention]');
+    if (mn) openMention(mn.dataset.mention, mn.dataset.mid);
+  });
 
   $('#groups-sheet').addEventListener('click', onGroupsClick);
   $('#groups-sheet').addEventListener('close', onGroupsClosed);
   $('#group-form').addEventListener('submit', onGroupAdd);
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && tokenValid() && !state.detail && !$('#sheet').open) loadAll();
+    if (document.visibilityState === 'visible' && tokenValid() && !panels.length && !$('#sheet').open) loadAll();
   });
 
   const cache = store.get('cache');
@@ -1102,6 +1550,8 @@ function init() {
   const auth = store.get('auth');
   if (auth && auth.expires > Date.now()) {
     state.token = auth.token; state.expires = auth.expires;
+    state.driveOk = (auth.scope || '').includes(DRIVE_SCOPE);
+    state.driveErr = state.driveOk ? '' : 'scope';
     showApp(); render(); loadAll();
   } else {
     needLogin(); render();
