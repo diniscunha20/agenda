@@ -583,7 +583,7 @@ function eventHtml(ev, day) {
   const live = ev.start.dateTime && evStart(ev) <= now && evEnd(ev) > now;
   const g = evMeta(ev).group;
   const sub = ev.location ? esc(ev.location) : '';
-  return `<button type="button" class="item ev${live ? ' live' : ''}" data-ev="${esc(evKey(ev))}">
+  return `<button type="button" class="item ev${live ? ' live' : ''}" data-k="e:${esc(evKey(ev))}" data-ev="${esc(evKey(ev))}">
     <span class="bar" style="background:${safeColor(ev._color)}"></span>
     <span class="time">${time}</span>
     <span class="body"><span class="title">${esc(ev.summary || '(sem título)')}</span>
@@ -598,7 +598,7 @@ function taskHtml(t, showDue = true) {
   const done = isDone(t);
   const overdue = !done && due && due < today();
   const sub = [m.time ? `${icon('clock', 13)}${m.time}` : '', m.notes ? esc(m.notes.split('\n')[0]) : ''].filter(Boolean).join(' · ');
-  return `<div class="item task${done ? ' is-done' : ''}">
+  return `<div class="item task${done ? ' is-done' : ''}" data-k="t:${esc(t.id)}">
     <button type="button" class="check${done ? ' done' : ''}" data-task="${esc(t.id)}" aria-label="${done ? 'Reabrir' : 'Concluir'} ${esc(t.title)}">${icon('check', 14)}</button>
     <button type="button" class="body open" data-task-open="${esc(t.id)}"><span class="title">${esc(t.title)}</span>
     ${m.group || sub ? `<span class="meta">${tagHtml(m.group)}${sub}</span>` : ''}</button>
@@ -609,7 +609,7 @@ function taskHtml(t, showDue = true) {
 const openFirst = (list) => [...list.filter((t) => !isDone(t)), ...list.filter(isDone)];
 const doneOn = (t, day) => isDone(t) && t.completed && sameDay(new Date(t.completed), day);
 const empty = (msg) => `<p class="empty">${msg}</p>`;
-const group = (title, inner, count) => `<section class="group"><h3>${title}${count != null ? `<span>${count}</span>` : ''}</h3>${inner}</section>`;
+const group = (title, inner, count) => `<section class="group" data-k="g:${esc(String(title).replace(/<[^>]*>/g, ''))}"><h3>${title}${count != null ? `<span>${count}</span>` : ''}</h3>${inner}</section>`;
 
 const selectedDay = () => addDays(today(), state.dayOffset);
 
@@ -638,11 +638,11 @@ function renderToday() {
     return d && +d === +d0;
   }));
   const overdueHtml = overdue.length
-    ? `<section class="group overdue"><h3>${icon('history', 14)}Ficou por fazer<span>${overdue.length}</span></h3>${overdue.map((t) => taskHtml(t, true)).join('')}</section>`
+    ? `<section class="group overdue" data-k="overdue"><h3>${icon('history', 14)}Ficou por fazer<span>${overdue.length}</span></h3>${overdue.map((t) => taskHtml(t, true)).join('')}</section>`
     : '';
   const emptyTasks = isToday ? `${icon('party-popper', 16)} Sem tarefas para hoje.` : 'Sem tarefas para este dia.';
   const emptyEvents = isToday ? `${icon('coffee', 16)} Nada marcado para hoje.` : 'Nada marcado.';
-  return overdueHtml + '<div class="view-grid today-grid">'
+  return overdueHtml + '<div class="view-grid today-grid" data-k="grid-today">'
     + group('Tarefas', tasks.length ? tasks.map((t) => taskHtml(t, false)).join('') : empty(emptyTasks), tasks.length)
     + group('Eventos', evs.length ? evs.map((e) => eventHtml(e, d0)).join('') : empty(emptyEvents), evs.length)
     + '</div>';
@@ -666,7 +666,7 @@ function changeDay(delta) {
 
 function quickAddHtml(day) {
   const k = ymd(day);
-  return `<div class="quick-add">
+  return `<div class="quick-add" data-k="qa:${k}">
     <form class="qa-form" data-qa="${k}">
       <input name="qa" placeholder="Nova tarefa para ${esc(dayName(day).toLowerCase())}…" autocomplete="off" enterkeyhint="done">
       <button type="submit" class="qa-go" aria-label="Adicionar tarefa">${icon('plus', 18)}</button>
@@ -688,14 +688,14 @@ function renderWeek() {
     const evs = eventsOnDay(day);
     const tasks = openFirst(state.tasks.filter((t) => { const d = taskDue(t); return d && +d === +day && visibleTask(t); }));
     const inner = evs.map((e) => eventHtml(e, day)).join('') + tasks.map((t) => taskHtml(t, false)).join('');
-    html += `<section class="group day-col${i === 0 ? ' is-today' : ''}${open ? ' expanded' : ''}">
+    html += `<section class="group day-col${i === 0 ? ' is-today' : ''}${open ? ' expanded' : ''}" data-k="d:${k}">
       <h3><button type="button" class="day-head" data-expand="${k}" aria-expanded="${open}">
         <span>${dayName(day)}</span>${evs.length + tasks.length ? `<span class="cnt">${evs.length + tasks.length}</span>` : ''}
         <span class="day-add">${icon(open ? 'x' : 'plus', 15)}</span></button></h3>
       ${open ? quickAddHtml(day) : ''}
       ${inner || (open ? '' : empty('Livre'))}</section>`;
   }
-  return `<div class="view-grid week-grid">${html}</div>`;
+  return `<div class="view-grid week-grid" data-k="grid-week">${html}</div>`;
 }
 
 async function quickAddTask(dayKey, text) {
@@ -726,10 +726,10 @@ function renderTasks() {
     const map = new Map();
     items.forEach((t) => { const k = ymd(taskDue(t)); if (!map.has(k)) map.set(k, []); map.get(k).push(t); });
     return [...map.entries()].map(([k, list]) =>
-      `<div class="subday"><h4>${icon('calendar', 13)}${esc(dayName(parseYmd(k)))}<span>${list.length}</span></h4>${list.map((t) => taskHtml(t, false)).join('')}</div>`).join('');
+      `<div class="subday" data-k="s:${k}"><h4>${icon('calendar', 13)}${esc(dayName(parseYmd(k)))}<span>${list.length}</span></h4>${list.map((t) => taskHtml(t, false)).join('')}</div>`).join('');
   };
   const nextHtml = next.length ? group('Próximas', byDay(next), next.length) : '';
-  return `<div class="view-grid tasks-grid">${g('Atrasadas', late, true) + g('Hoje', now, false) + nextHtml + g('Sem data', none, false) + (list.length ? '' : empty(`${icon('party-popper', 16)} Tudo feito!`)) + g('Concluídas (14 dias)', finished, false)}</div>`;
+  return `<div class="view-grid tasks-grid" data-k="grid-tasks">${g('Atrasadas', late, true) + g('Hoje', now, false) + nextHtml + g('Sem data', none, false) + (list.length ? '' : empty(`${icon('party-popper', 16)} Tudo feito!`)) + g('Concluídas (14 dias)', finished, false)}</div>`;
 }
 
 function groupChips(current, attr, withNew = true) {
@@ -746,6 +746,99 @@ function renderGroupBar() {
   bar.innerHTML = `<button type="button" class="chip${!state.group ? ' on' : ''}" data-filter="">Todos</button>`
     + groupChips(state.group, 'filter', false)
     + `<button type="button" class="chip ghost-chip" data-manage>${names.length ? icon('settings', 14) + 'Gerir grupos' : icon('plus', 14) + 'Criar grupo'}</button>`;
+}
+
+/* Atualiza só o que mudou: mantém os elementos existentes (sem repetir animações nem perder foco)
+   e faz os restantes deslizarem para o novo sítio. O elemento tocado fica no mesmo lugar do ecrã. */
+const keyOf = (n) => (n.nodeType === 1 ? n.getAttribute('data-k') : null);
+function morphNode(from, to) {
+  for (const a of [...from.attributes]) if (!to.hasAttribute(a.name)) from.removeAttribute(a.name);
+  for (const a of [...to.attributes]) if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value);
+  if (from.tagName === 'TEXTAREA' || from.tagName === 'INPUT') return;
+  morphChildren(from, to);
+}
+function morphChildren(from, to) {
+  const oldKids = [...from.childNodes];
+  const newKids = [...to.childNodes];
+  const keyed = new Map();
+  oldKids.forEach((n) => { const k = keyOf(n); if (k) keyed.set(k, n); });
+  const used = new Set();
+  let p = 0;
+  newKids.forEach((nk, idx) => {
+    const k = keyOf(nk);
+    let match = null;
+    if (k) {
+      const m = keyed.get(k);
+      if (m && m.nodeName === nk.nodeName && !used.has(m)) match = m;
+    } else {
+      while (p < oldKids.length && (used.has(oldKids[p]) || keyOf(oldKids[p]))) p++;
+      const c = oldKids[p];
+      if (c && c.nodeName === nk.nodeName) { match = c; p++; }
+    }
+    const ref = from.childNodes[idx] || null;
+    if (match) {
+      used.add(match);
+      if (match.nodeType === 1) morphNode(match, nk);
+      else if (match.nodeValue !== nk.nodeValue) match.nodeValue = nk.nodeValue;
+      if (ref !== match) from.insertBefore(match, ref);
+    } else {
+      from.insertBefore(nk, ref);
+    }
+  });
+  oldKids.forEach((n) => { if (!used.has(n) && n.parentNode === from) from.removeChild(n); });
+}
+
+// Elemento a manter fixo no ecrã na próxima atualização (quando cresce para mostrar mais).
+let pendingAnchor = null;
+
+function patchHTML(container, html) {
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // 1) posições antes
+  const before = new Map();
+  container.querySelectorAll('[data-k]').forEach((el) => before.set(el.getAttribute('data-k'), el.getBoundingClientRect()));
+  const anchorKey = pendingAnchor;
+  pendingAnchor = null;
+  const anchorTop = anchorKey && before.get(anchorKey) ? before.get(anchorKey).top : null;
+  // 2) aplicar só as diferenças
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  const wrap = document.createElement(container.tagName);
+  wrap.append(tpl.content);
+  morphChildren(container, wrap);
+  // 3) manter o elemento tocado no mesmo sítio do ecrã
+  if (anchorKey && anchorTop !== null) {
+    const a = container.querySelector(`[data-k="${CSS.escape(anchorKey)}"]`);
+    if (a) {
+      const diff = a.getBoundingClientRect().top - anchorTop;
+      if (Math.abs(diff) > 1) {
+        const scroller = container.closest('.panel') || null;
+        if (scroller) scroller.scrollTop += diff; else window.scrollBy(0, diff);
+      }
+    }
+  }
+  if (reduce) return;
+  // 4) FLIP: o resto desliza das posições antigas para as novas
+  const deltas = new Map();
+  container.querySelectorAll('[data-k]').forEach((el) => {
+    const k = el.getAttribute('data-k');
+    const old = before.get(k);
+    if (!old) { el.classList.add('just-added'); return; }
+    const now = el.getBoundingClientRect();
+    let dx = old.left - now.left, dy = old.top - now.top;
+    const parent = el.parentElement && el.parentElement.closest('[data-k]');
+    const pd = parent && deltas.get(parent);
+    if (pd) { dx -= pd.dx; dy -= pd.dy; }
+    deltas.set(el, { dx: old.left - now.left, dy: old.top - now.top });
+    if ((Math.abs(dx) > 1 || Math.abs(dy) > 1) && Math.abs(dy) < innerHeight * 1.5) {
+      el.style.transition = 'none';
+      el.style.transform = `translate(${dx}px, ${dy}px)`;
+      requestAnimationFrame(() => {
+        el.style.transition = 'transform 0.38s cubic-bezier(0.22, 1, 0.36, 1)';
+        el.style.transform = '';
+        el.addEventListener('transitionend', () => { el.style.transition = ''; }, { once: true });
+      });
+    }
+  });
 }
 
 const VIEW_ORDER = ['today', 'week', 'tasks'];
@@ -768,8 +861,13 @@ function render(anim) {
   if (!state.loaded) return;
   const fn = { today: renderToday, week: renderWeek, tasks: renderTasks }[state.view];
   const c = $('#content');
-  c.innerHTML = (state.group ? groupPageCard(state.group) : '') + fn();
-  if (anim) { c.classList.remove('slide-l', 'slide-r', 'fade'); void c.offsetWidth; c.classList.add(anim); }
+  const html = (state.group ? groupPageCard(state.group) : '') + fn();
+  if (anim || !c.firstElementChild) {
+    c.innerHTML = html;
+    if (anim) { c.classList.remove('slide-l', 'slide-r', 'fade'); void c.offsetWidth; c.classList.add(anim); }
+  } else {
+    patchHTML(c, html);
+  }
 }
 
 function switchView(view) {
@@ -909,6 +1007,7 @@ function closeTopPanel() { if (panels.length) history.back(); }
 
 function openDetail(kind, key) {
   state.detail = { kind, key };
+  $('#detail-body').innerHTML = '';
   renderDetail();
   showPanel('detail');
 }
@@ -1010,13 +1109,13 @@ function renderDetail() {
   if (d.kind === 'event') {
     const e = findEvent(d.key);
     if (!e) { hideDetail(); return; }
-    body.innerHTML = eventDetailHtml(e);
+    if (body.firstElementChild) patchHTML(body, eventDetailHtml(e)); else body.innerHTML = eventDetailHtml(e);
     $('#detail-edit').classList.toggle('hidden', !canEdit(e));
     $('#detail-delete').classList.toggle('hidden', !e._writable);
   } else {
     const t = findTask(d.key);
     if (!t) { hideDetail(); return; }
-    body.innerHTML = taskDetailHtml(t);
+    if (body.firstElementChild) patchHTML(body, taskDetailHtml(t)); else body.innerHTML = taskDetailHtml(t);
     $('#detail-edit').classList.remove('hidden');
     $('#detail-delete').classList.remove('hidden');
   }
@@ -1542,7 +1641,7 @@ function renderMd(src, interactive = true) {
 function groupPageCard(name) {
   const key = `group:${name}`;
   const first = pageContent(key).split('\n').find((l) => l.trim()) || 'Brainstorm, ponto de situação, próximos passos…';
-  return `<button type="button" class="page-card" data-open-page="${esc(key)}" style="--c:${safeColor(groupColor(name))}">
+  return `<button type="button" class="page-card" data-k="pc" data-open-page="${esc(key)}" style="--c:${safeColor(groupColor(name))}">
     <span class="pc-icon">${icon('notebook-pen', 20)}</span>
     <span class="pc-body"><b>Página de ${esc(name)}</b><small>${esc(first.replace(/@\[([^\]]+)\]\([^)]+\)/g, '@$1').replace(/^[#\-*\s[\]x]+/i, ''))}</small></span>
     <span class="chev">${icon('chevron-right', 18)}</span></button>`;
@@ -1616,7 +1715,8 @@ function renderPage() {
     const t = findTask(pg.key.slice(5));
     if (t) items = `<button type="button" class="d-btn" data-task-open="${esc(t.id)}">Ver detalhes da tarefa</button>`;
   }
-  $('#page-items').innerHTML = items;
+  const pi = $('#page-items');
+  if (pi.firstElementChild && items) patchHTML(pi, items); else pi.innerHTML = items;
   if (!$('#page-status').textContent) setPageStatus(state.driveOk ? '' : 'só neste dispositivo');
 }
 
@@ -1954,6 +2054,7 @@ function init() {
     const ex = e.target.closest('[data-expand]');
     if (ex) {
       state.expandedDay = state.expandedDay === ex.dataset.expand ? null : ex.dataset.expand;
+      pendingAnchor = `d:${ex.dataset.expand}`;
       render();
       const inp = document.querySelector(`.qa-form[data-qa="${state.expandedDay}"] input`);
       if (inp && matchMedia('(hover: hover)').matches) inp.focus();
