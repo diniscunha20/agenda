@@ -1874,6 +1874,7 @@ function openMention(kind, id) {
 function hydrateIcons(root = document) {
   root.querySelectorAll('[data-icon]').forEach((el) => {
     el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon, Number(el.dataset.size) || 18));
+    el.classList.add('ic-box');
     el.removeAttribute('data-icon');
   });
 }
