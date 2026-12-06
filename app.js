@@ -49,6 +49,90 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const safeColor = (c) => /^#[0-9a-f]{3,8}$/i.test(c || '') ? c : '#4f46e5';
 const safeUrl = (u) => /^https:\/\//.test(u || '') ? u : '#';
 
+/* ---------- datas escritas no texto ("15 dez 15h", "hoje", "sexta às 10h") ---------- */
+const MONTHS = { jan: 0, fev: 1, mar: 2, abr: 3, mai: 4, jun: 5, jul: 6, ago: 7, set: 8, out: 9, nov: 10, dez: 11 };
+const WEEKDAYS = { dom: 0, domingo: 0, seg: 1, segunda: 1, ter: 2, terca: 2, qua: 3, quarta: 3, qui: 4, quinta: 4, sex: 5, sexta: 5, sab: 6, sabado: 6 };
+const today = () => startOfDay(new Date());
+// Tira acentos letra a letra, mantendo o comprimento para os índices baterem certo.
+const deaccent = (s) => s.split('').map((c) => c.normalize('NFD')[0]).join('').toLowerCase();
+function validDate(y, m, d) {
+  const dt = new Date(y, m, d);
+  return dt.getFullYear() === y && dt.getMonth() === m && dt.getDate() === d ? dt : null;
+}
+function nextOccurrence(m, d) {
+  const t = today();
+  const dt = validDate(t.getFullYear(), m, d);
+  return dt && dt < t ? validDate(t.getFullYear() + 1, m, d) : dt;
+}
+
+const TIME_RULES = [
+  { re: /(?:^|\s)(?:(?:as|a|pelas|ate)\s+)?(\d{1,2})(?:h(\d{2})?|:(\d{2}))(?:m|min)?\s*$/, fn: (m) => [+m[1], +(m[2] || m[3] || 0)] },
+  { re: /(?:^|\s)(?:as|pelas)\s+(\d{1,2})\s*$/, fn: (m) => [+m[1], 0] },
+];
+const DATE_RULES = [
+  { re: /(?:^|\s)(?:(?:para|ate)\s+)?(depois de amanha|amanha|hoje)\s*$/,
+    fn: (m) => addDays(today(), { hoje: 0, amanha: 1, 'depois de amanha': 2 }[m[1]]) },
+  { re: /(?:^|\s)(?:em|daqui a)\s+(\d{1,3})\s+dias?\s*$/, fn: (m) => addDays(today(), +m[1]) },
+  { re: /(?:^|\s)(?:(?:na|no|ate|para)\s+)?(proxim[ao]\s+)?(segunda|terca|quarta|quinta|sexta|sabado|domingo|seg|ter|qua|qui|sex|sab|dom)(?:[\s-]feira)?\s*$/,
+    fn: (m) => {
+      const t = today();
+      let diff = (WEEKDAYS[m[2]] - t.getDay() + 7) % 7;
+      if (m[1] && diff === 0) diff = 7;
+      return addDays(t, diff);
+    } },
+  { re: /(?:^|\s)(?:(?:dia|a|ate|para|no)\s+)?(\d{1,2})\s*(?:de\s+)?(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-z]*\.?(?:\s+(?:de\s+)?(\d{4}))?\s*$/,
+    fn: (m) => (m[3] ? validDate(+m[3], MONTHS[m[2]], +m[1]) : nextOccurrence(MONTHS[m[2]], +m[1])) },
+  { re: /(?:^|\s)(?:(?:dia|a|ate|para|no)\s+)?(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{4}|\d{2}))?\s*$/,
+    fn: (m) => {
+      if (!m[3]) return nextOccurrence(+m[2] - 1, +m[1]);
+      const y = +m[3] < 100 ? 2000 + +m[3] : +m[3];
+      return validDate(y, +m[2] - 1, +m[1]);
+    } },
+  { re: /(?:^|\s)dia\s+(\d{1,2})\s*$/,
+    fn: (m) => {
+      const t = today();
+      const dt = validDate(t.getFullYear(), t.getMonth(), +m[1]);
+      if (dt && dt >= t) return dt;
+      const n = new Date(t.getFullYear(), t.getMonth() + 1, 1);
+      return validDate(n.getFullYear(), n.getMonth(), +m[1]);
+    } },
+];
+
+function parseQuick(text) {
+  let cut = text.length, date = null, time = null;
+  for (let round = 0; round < 3; round++) {
+    while (cut > 0 && /[\s,;–-]/.test(text[cut - 1])) cut--;
+    const norm = deaccent(text.slice(0, cut));
+    let hit = false;
+    if (!time) {
+      for (const r of TIME_RULES) {
+        const m = norm.match(r.re);
+        if (!m) continue;
+        const [h, mi] = r.fn(m);
+        if (h < 24 && mi < 60) { time = `${pad(h)}:${pad(mi)}`; cut = m.index; hit = true; }
+        break;
+      }
+    }
+    if (!hit && !date) {
+      for (const r of DATE_RULES) {
+        const m = norm.match(r.re);
+        if (!m) continue;
+        const d = r.fn(m);
+        if (d) { date = d; cut = m.index; hit = true; }
+        break;
+      }
+    }
+    if (!hit) break;
+  }
+  if (!date && !time) return null;
+  const title = text.slice(0, cut).replace(/[\s,;:–-]+$/, '').trim();
+  if (!title) return null;
+  if (!date) date = today();
+  const day = dayName(date);
+  const label = (['Hoje', 'Amanhã'].includes(day) ? day : fmtDay(date, { weekday: 'short', day: 'numeric', month: 'short' })) + (time ? ` · ${time}` : '');
+  return { title, date, time, label };
+}
+
 /* ---------- UI helpers ---------- */
 let toastTimer;
 function toast(msg) {
@@ -292,6 +376,54 @@ function render() {
 }
 
 /* ---------- formulário ---------- */
+const quick = { result: null, ignored: false, key: '' };
+
+function applyQuick() {
+  const r = quick.result;
+  if (!r || quick.ignored) return;
+  const f = $('#add-form');
+  f.date.value = ymd(r.date);
+  if (r.time) {
+    const h = (Number(r.time.slice(0, 2)) + 1) % 24;
+    f.allDay.checked = false;
+    f.start.value = r.time;
+    f.end.value = `${pad(h)}:${r.time.slice(3)}`;
+    toggleTimes();
+  }
+}
+
+function renderQuick() {
+  const hint = $('#quick-hint');
+  const r = quick.result;
+  if (!r) { hint.classList.add('hidden'); return; }
+  hint.classList.remove('hidden');
+  hint.classList.toggle('off', quick.ignored);
+  hint.textContent = quick.ignored
+    ? `Data ignorada · tocar para usar ${r.label}`
+    : `📅 ${r.label} · tocar para ignorar`;
+}
+
+function onTitleInput() {
+  const r = parseQuick($('#add-form').title.value);
+  const key = r ? `${ymd(r.date)} ${r.time || ''}` : '';
+  if (key !== quick.key) {
+    quick.key = key;
+    quick.result = r;
+    quick.ignored = false;
+    applyQuick();
+  } else {
+    quick.result = r;
+  }
+  renderQuick();
+}
+
+function toggleQuick() {
+  quick.ignored = !quick.ignored;
+  if (!quick.ignored) applyQuick();
+  else if (state.addType === 'task') $('#add-form').date.value = '';
+  renderQuick();
+}
+
 function setAddType(type) {
   state.addType = type;
   document.querySelectorAll('.seg button').forEach((b) => b.classList.toggle('active', b.dataset.type === type));
@@ -304,10 +436,13 @@ function openSheet() {
   f.reset();
   const now = new Date();
   const h = Math.min(now.getHours() + 1, 22);
-  f.date.value = ymd(now);
+  const type = state.view === 'tasks' ? 'task' : 'event';
+  f.date.value = type === 'event' ? ymd(now) : '';
   f.start.value = `${pad(h)}:00`;
   f.end.value = `${pad(h + 1)}:00`;
-  setAddType(state.view === 'tasks' ? 'task' : 'event');
+  quick.result = null; quick.ignored = false; quick.key = '';
+  renderQuick();
+  setAddType(type);
   toggleTimes();
   $('#sheet').showModal();
   setTimeout(() => f.title.focus(), 50);
@@ -320,9 +455,12 @@ function toggleTimes() {
 async function onSubmit(ev) {
   ev.preventDefault();
   const f = $('#add-form');
-  const title = f.title.value.trim();
+  const q = quick.result && !quick.ignored ? quick.result : null;
+  const title = q ? q.title : f.title.value.trim();
   const date = f.date.value;
-  const notes = f.notes.value.trim();
+  let notes = f.notes.value.trim();
+  // O Google Tasks só guarda o dia, por isso a hora fica nas notas.
+  if (q && q.time && state.addType === 'task') notes = `🕒 ${q.time}${notes ? '\n' + notes : ''}`;
   if (!title) return;
   const btn = $('#save');
   btn.disabled = true;
@@ -377,6 +515,8 @@ function init() {
   $('#cancel').addEventListener('click', () => $('#sheet').close());
   $('#add-form').addEventListener('submit', onSubmit);
   $('#add-form').allDay.addEventListener('change', toggleTimes);
+  $('#add-form').title.addEventListener('input', onTitleInput);
+  $('#quick-hint').addEventListener('click', toggleQuick);
   $('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('#sheet').close(); });
   $('#content').addEventListener('click', (e) => {
     const b = e.target.closest('[data-task]');

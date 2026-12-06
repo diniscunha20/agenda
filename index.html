@@ -57,7 +57,8 @@
       <button type="button" data-type="event" class="active">Evento</button>
       <button type="button" data-type="task">Tarefa</button>
     </div>
-    <label>Título<input name="title" required autocomplete="off" enterkeyhint="done"></label>
+    <label>Título<input name="title" required autocomplete="off" enterkeyhint="done" placeholder="Ex.: Ligar ao médico amanhã 15h"></label>
+    <button type="button" id="quick-hint" class="quick hidden"></button>
     <label><span id="date-label">Data</span><input name="date" type="date"></label>
     <div class="event-only">
       <label class="check"><input name="allDay" type="checkbox"> Dia inteiro</label>

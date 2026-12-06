@@ -143,6 +143,13 @@ input, textarea {
 input:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 label.check { flex-direction: row; align-items: center; gap: 10px; font-size: 15px; color: var(--text); }
 label.check input { width: 20px; height: 20px; accent-color: var(--accent); }
+.quick {
+  align-self: flex-start; margin-top: -6px;
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 99px;
+}
+.quick.off { background: var(--bg); color: var(--muted); }
+input::placeholder { color: var(--muted); opacity: 0.7; }
 .event-only { display: flex; flex-direction: column; gap: 14px; }
 .row { display: flex; gap: 12px; }
 .row > label { flex: 1; }
