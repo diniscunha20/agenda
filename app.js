@@ -9,10 +9,18 @@ const CAL = 'https://www.googleapis.com/calendar/v3';
 const TASKS = 'https://tasks.googleapis.com/tasks/v1';
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const DAYS = 7;
+const PALETTE = ['#6366f1', '#ec4899', '#f59e0b', '#10b981', '#06b6d4', '#ef4444', '#8b5cf6', '#84cc16'];
+const enc = encodeURIComponent;
 
 const state = {
   token: null, expires: 0, view: 'today', addType: 'event',
   calendars: [], events: [], tasks: [], loaded: false, loading: false,
+  group: null,        // filtro de grupo ativo
+  detail: null,       // { kind: 'event'|'task', key }
+  editing: null,      // { kind, e|t } quando o formulário está a editar
+  formGroup: '',      // grupo escolhido no formulário
+  editTaskTime: '',
+  newGroupColor: PALETTE[0],
 };
 let tokenClient = null;
 
@@ -34,20 +42,54 @@ const fmtDay = (d, opts) => d.toLocaleDateString('pt-PT', opts);
 const evStart = (e) => e.start.dateTime ? new Date(e.start.dateTime) : parseYmd(e.start.date);
 const evEnd = (e) => e.end.dateTime ? new Date(e.end.dateTime) : parseYmd(e.end.date);
 const taskDue = (t) => t.due ? parseYmd(t.due) : null;
+const sameDay = (a, b) => ymd(a) === ymd(b);
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
 function dayName(d) {
-  const today = startOfDay(new Date());
-  const diff = Math.round((startOfDay(d) - today) / 86400000);
+  const diff = Math.round((startOfDay(d) - startOfDay(new Date())) / 86400000);
   if (diff === 0) return 'Hoje';
   if (diff === 1) return 'Amanhã';
   if (diff === -1) return 'Ontem';
-  const s = fmtDay(d, { weekday: 'long', day: 'numeric', month: 'short' });
-  return s.charAt(0).toUpperCase() + s.slice(1);
+  return cap(fmtDay(d, { weekday: 'long', day: 'numeric', month: 'short' }));
+}
+
+function longDate(d) {
+  const o = { weekday: 'long', day: 'numeric', month: 'long' };
+  if (d.getFullYear() !== new Date().getFullYear()) o.year = 'numeric';
+  return cap(fmtDay(d, o));
+}
+
+function relTime(s, e) {
+  const now = new Date();
+  if (now >= s && now < e) return 'A decorrer';
+  if (now >= e) return 'Já terminou';
+  const min = Math.round((s - now) / 60000);
+  if (min < 60) return `Daqui a ${min} min`;
+  if (sameDay(s, now)) return `Daqui a ${Math.round(min / 60)} h`;
+  const days = Math.round((startOfDay(s) - startOfDay(now)) / 86400000);
+  return days === 1 ? 'Amanhã' : `Daqui a ${days} dias`;
+}
+
+function fmtMinutes(m) {
+  if (m === 0) return 'Na hora';
+  if (m < 60) return `${m} min antes`;
+  if (m < 1440) return `${Math.round(m / 60)} h antes`;
+  const d = Math.round(m / 1440);
+  return `${d} dia${d > 1 ? 's' : ''} antes`;
 }
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const safeColor = (c) => /^#[0-9a-f]{3,8}$/i.test(c || '') ? c : '#4f46e5';
 const safeUrl = (u) => /^https:\/\//.test(u || '') ? u : '#';
+
+// Descrições do Google Calendar vêm muitas vezes em HTML: convertemos para texto simples.
+function htmlToText(html) {
+  if (!html) return '';
+  const prepared = html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h\d)>/gi, '\n');
+  const doc = new DOMParser().parseFromString(prepared, 'text/html');
+  return (doc.body.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+}
+const linkify = (text) => esc(text).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
 
 /* ---------- datas escritas no texto ("15 dez 15h", "hoje", "sexta às 10h") ---------- */
 const MONTHS = { jan: 0, fev: 1, mar: 2, abr: 3, mai: 4, jun: 5, jul: 6, ago: 7, set: 8, out: 9, nov: 10, dez: 11 };
@@ -133,6 +175,76 @@ function parseQuick(text) {
   return { title, date, time, label };
 }
 
+/* ---------- grupos e metadados ---------- */
+// Grupos: o nome viaja com os dados (eventos: extendedProperties; tarefas: linha "🏷 Nome" nas notas).
+// As cores ficam guardadas neste dispositivo.
+const getGroups = () => store.get('groups') || [];
+const saveGroups = (g) => store.set('groups', g);
+const groupColor = (name) => (getGroups().find((g) => g.name === name) || {}).color || '#8a8a99';
+const writable = (c) => c.accessRole === 'owner' || c.accessRole === 'writer';
+const evKey = (e) => `${e._calId}|${e.id}`;
+const canEdit = (e) => e._writable && (!e.organizer || e.organizer.self);
+
+function evMeta(e) {
+  const p = (e.extendedProperties && e.extendedProperties.private) || {};
+  const local = (store.get('evmeta') || {})[evKey(e)] || {};
+  return { group: p.agendaGroup || local.group || '', notes: p.agendaNotes || local.notes || '' };
+}
+
+const TIME_LINE = /^🕒 (\d{2}:\d{2})\n?/u;
+const TAG_LINE = /\n?🏷 ([^\n]+)\s*$/u;
+function taskMeta(t) {
+  let n = t.notes || '', time = '', group = '';
+  const a = n.match(TIME_LINE);
+  if (a) { time = a[1]; n = n.slice(a[0].length); }
+  const b = n.match(TAG_LINE);
+  if (b) { group = b[1].trim(); n = n.slice(0, b.index); }
+  return { time, group, notes: n.trim() };
+}
+const buildTaskNotes = ({ time, group, notes }) =>
+  [time ? `🕒 ${time}` : '', notes || '', group ? `🏷 ${group}` : ''].filter(Boolean).join('\n');
+
+function allGroupNames() {
+  const names = new Set(getGroups().map((g) => g.name));
+  state.events.forEach((e) => { const g = evMeta(e).group; if (g) names.add(g); });
+  state.tasks.forEach((t) => { const g = taskMeta(t).group; if (g) names.add(g); });
+  return [...names];
+}
+function groupUses(name) {
+  return state.events.filter((e) => evMeta(e).group === name).length
+    + state.tasks.filter((t) => taskMeta(t).group === name).length;
+}
+
+function replaceEvent(old, updated) {
+  const merged = { ...updated, _calId: old._calId, _color: old._color, _cal: old._cal, _writable: old._writable };
+  state.events = state.events.map((e) => (evKey(e) === evKey(old) ? merged : e));
+  saveCache();
+  return merged;
+}
+
+async function setEvMeta(e, patch) {
+  if (e._writable) {
+    const priv = { ...((e.extendedProperties && e.extendedProperties.private) || {}) };
+    if ('group' in patch) priv.agendaGroup = patch.group || '';
+    if ('notes' in patch) priv.agendaNotes = patch.notes || '';
+    const upd = await api(`${CAL}/calendars/${enc(e._calId)}/events/${enc(e.id)}`, {
+      method: 'PATCH', body: JSON.stringify({ extendedProperties: { private: priv } }),
+    });
+    return replaceEvent(e, upd);
+  }
+  const all = store.get('evmeta') || {};
+  all[evKey(e)] = { ...(all[evKey(e)] || {}), ...patch };
+  store.set('evmeta', all);
+  return e;
+}
+
+async function patchTask(t, body) {
+  const upd = await api(`${TASKS}/lists/@default/tasks/${enc(t.id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+  state.tasks = state.tasks.map((x) => (x.id === t.id ? upd : x));
+  saveCache();
+  return upd;
+}
+
 /* ---------- UI helpers ---------- */
 let toastTimer;
 function toast(msg) {
@@ -147,6 +259,21 @@ function setLoading(on) {
   state.loading = on;
   $('#refresh').classList.toggle('spin', on);
 }
+
+function confirmDialog(msg, okText = 'Apagar') {
+  return new Promise((resolve) => {
+    const d = $('#confirm');
+    $('#confirm-msg').textContent = msg;
+    $('#confirm-ok').textContent = okText;
+    const done = (v) => { if (d.open) d.close(); resolve(v); };
+    $('#confirm-ok').onclick = () => done(true);
+    $('#confirm-cancel').onclick = () => done(false);
+    d.oncancel = () => resolve(false);
+    d.showModal();
+  });
+}
+
+const fail = (err) => { if (err.message !== 'auth') toast('Erro: ' + err.message); };
 
 /* ---------- autenticação ---------- */
 function configOk() {
@@ -245,8 +372,10 @@ async function loadEvents() {
     singleEvents: 'true', orderBy: 'startTime', maxResults: '250',
   });
   const lists = await Promise.all(state.calendars.map((c) =>
-    api(`${CAL}/calendars/${encodeURIComponent(c.id)}/events?${params}`)
-      .then((d) => (d.items || []).map((e) => ({ ...e, _color: c.backgroundColor, _cal: c.summaryOverride || c.summary })))
+    api(`${CAL}/calendars/${enc(c.id)}/events?${params}`)
+      .then((d) => (d.items || []).map((e) => ({
+        ...e, _calId: c.id, _color: c.backgroundColor, _cal: c.summaryOverride || c.summary, _writable: writable(c),
+      })))
       .catch((err) => { if (err.message === 'auth') throw err; return []; })));
   state.events = lists.flat()
     .filter((e) => e.status !== 'cancelled' && e.start)
@@ -265,6 +394,10 @@ async function loadTasks() {
   });
 }
 
+function saveCache() {
+  store.set('cache', { events: state.events, tasks: state.tasks, calendars: state.calendars, at: Date.now() });
+}
+
 async function loadAll() {
   if (state.loading) return;
   if (!tokenValid()) { needLogin(); return; }
@@ -272,7 +405,7 @@ async function loadAll() {
   try {
     await Promise.all([loadCalendars().then(loadEvents), loadTasks()]);
     state.loaded = true;
-    store.set('cache', { events: state.events, tasks: state.tasks, at: Date.now() });
+    saveCache();
     render();
   } catch (err) {
     if (err.message !== 'auth') toast('Erro ao carregar: ' + err.message);
@@ -287,22 +420,28 @@ async function completeTask(id) {
   state.tasks = state.tasks.filter((x) => x.id !== id);
   render();
   try {
-    await api(`${TASKS}/lists/@default/tasks/${encodeURIComponent(id)}`, {
+    await api(`${TASKS}/lists/@default/tasks/${enc(id)}`, {
       method: 'PATCH', body: JSON.stringify({ status: 'completed' }),
     });
+    saveCache();
     toast('Tarefa concluída ✓');
   } catch (err) {
     state.tasks.push(t);
     render();
-    if (err.message !== 'auth') toast('Erro: ' + err.message);
+    fail(err);
   }
 }
 
-/* ---------- render ---------- */
+/* ---------- listas ---------- */
+const visibleEvent = (e) => !state.group || evMeta(e).group === state.group;
+const visibleTask = (t) => !state.group || taskMeta(t).group === state.group;
+
 function eventsOnDay(day) {
   const s = startOfDay(day), e = addDays(s, 1);
-  return state.events.filter((ev) => evStart(ev) < e && evEnd(ev) > s);
+  return state.events.filter((ev) => evStart(ev) < e && evEnd(ev) > s && visibleEvent(ev));
 }
+
+const tagHtml = (g) => (g ? `<span class="tag" style="--c:${safeColor(groupColor(g))}">${esc(g)}</span>` : '');
 
 function eventHtml(ev, day) {
   let time;
@@ -311,21 +450,28 @@ function eventHtml(ev, day) {
     const s = evStart(ev), e = evEnd(ev), d0 = startOfDay(day), d1 = addDays(d0, 1);
     time = `${s < d0 ? '…' : hm(s)}<small>${e > d1 ? '…' : hm(e)}</small>`;
   }
-  return `<a class="item ev" href="${esc(safeUrl(ev.htmlLink))}" target="_blank" rel="noopener">
+  const now = new Date();
+  const live = ev.start.dateTime && evStart(ev) <= now && evEnd(ev) > now;
+  const g = evMeta(ev).group;
+  const sub = ev.location ? esc(ev.location) : '';
+  return `<button type="button" class="item ev${live ? ' live' : ''}" data-ev="${esc(evKey(ev))}">
     <span class="bar" style="background:${safeColor(ev._color)}"></span>
     <span class="time">${time}</span>
     <span class="body"><span class="title">${esc(ev.summary || '(sem título)')}</span>
-    ${ev.location ? `<span class="meta">${esc(ev.location)}</span>` : ''}</span>
-  </a>`;
+    ${g || sub ? `<span class="meta">${tagHtml(g)}${sub}</span>` : ''}</span>
+    <span class="chev">›</span>
+  </button>`;
 }
 
 function taskHtml(t, showDue = true) {
+  const m = taskMeta(t);
   const due = taskDue(t);
-  const overdue = due && due < startOfDay(new Date());
+  const overdue = due && due < today();
+  const sub = [m.time ? `🕒 ${m.time}` : '', m.notes ? esc(m.notes.split('\n')[0]) : ''].filter(Boolean).join(' · ');
   return `<div class="item task">
-    <button class="check" data-task="${esc(t.id)}" aria-label="Concluir ${esc(t.title)}"></button>
-    <span class="body"><span class="title">${esc(t.title)}</span>
-    ${t.notes ? `<span class="meta">${esc(t.notes)}</span>` : ''}</span>
+    <button type="button" class="check" data-task="${esc(t.id)}" aria-label="Concluir ${esc(t.title)}"></button>
+    <button type="button" class="body open" data-task-open="${esc(t.id)}"><span class="title">${esc(t.title)}</span>
+    ${m.group || sub ? `<span class="meta">${tagHtml(m.group)}${sub}</span>` : ''}</button>
     ${showDue && due ? `<span class="due ${overdue ? 'late' : ''}">${esc(dayName(due))}</span>` : ''}
   </div>`;
 }
@@ -334,20 +480,20 @@ const empty = (msg) => `<p class="empty">${msg}</p>`;
 const group = (title, inner, count) => `<section class="group"><h3>${title}${count != null ? `<span>${count}</span>` : ''}</h3>${inner}</section>`;
 
 function renderToday() {
-  const today = startOfDay(new Date());
-  const evs = eventsOnDay(today);
-  const tasks = state.tasks.filter((t) => { const d = taskDue(t); return d && d <= today; });
-  return group('Eventos', evs.length ? evs.map((e) => eventHtml(e, today)).join('') : empty('Nada marcado para hoje.'), evs.length)
-    + group('Tarefas', tasks.length ? tasks.map((t) => taskHtml(t, taskDue(t) < today)).join('') : empty('Sem tarefas para hoje. 🎉'), tasks.length);
+  const t0 = today();
+  const evs = eventsOnDay(t0);
+  const tasks = state.tasks.filter((t) => { const d = taskDue(t); return d && d <= t0 && visibleTask(t); });
+  return group('Eventos', evs.length ? evs.map((e) => eventHtml(e, t0)).join('') : empty('Nada marcado para hoje.'), evs.length)
+    + group('Tarefas', tasks.length ? tasks.map((t) => taskHtml(t, taskDue(t) < t0)).join('') : empty('Sem tarefas para hoje. 🎉'), tasks.length);
 }
 
 function renderWeek() {
-  const today = startOfDay(new Date());
+  const t0 = today();
   let html = '';
   for (let i = 0; i < DAYS; i++) {
-    const day = addDays(today, i);
+    const day = addDays(t0, i);
     const evs = eventsOnDay(day);
-    const tasks = state.tasks.filter((t) => { const d = taskDue(t); return d && +d === +day; });
+    const tasks = state.tasks.filter((t) => { const d = taskDue(t); return d && +d === +day && visibleTask(t); });
     const inner = evs.map((e) => eventHtml(e, day)).join('') + tasks.map((t) => taskHtml(t, false)).join('');
     html += group(dayName(day), inner || empty('Livre'), null);
   }
@@ -355,27 +501,318 @@ function renderWeek() {
 }
 
 function renderTasks() {
-  const today = startOfDay(new Date());
+  const t0 = today();
+  const list = state.tasks.filter(visibleTask);
   const late = [], now = [], next = [], none = [];
-  for (const t of state.tasks) {
+  for (const t of list) {
     const d = taskDue(t);
-    if (!d) none.push(t); else if (d < today) late.push(t); else if (+d === +today) now.push(t); else next.push(t);
+    if (!d) none.push(t); else if (d < t0) late.push(t); else if (+d === +t0) now.push(t); else next.push(t);
   }
-  if (!state.tasks.length) return empty('Não tens tarefas por fazer. 🎉');
-  const g = (title, list, due) => list.length ? group(title, list.map((t) => taskHtml(t, due)).join(''), list.length) : '';
+  if (!list.length) return empty(state.group ? 'Sem tarefas neste grupo.' : 'Não tens tarefas por fazer. 🎉');
+  const g = (title, items, due) => items.length ? group(title, items.map((t) => taskHtml(t, due)).join(''), items.length) : '';
   return g('Atrasadas', late, true) + g('Hoje', now, false) + g('Próximas', next, true) + g('Sem data', none, false);
+}
+
+function groupChips(current, attr, withNew = true) {
+  return allGroupNames().map((n) =>
+    `<button type="button" class="chip${current === n ? ' on' : ''}" data-${attr}="${esc(n)}" style="--c:${safeColor(groupColor(n))}"><i></i>${esc(n)}</button>`).join('')
+    + (withNew ? '<button type="button" class="chip ghost-chip" data-manage>＋ Novo grupo</button>' : '');
+}
+
+function renderGroupBar() {
+  const bar = $('#groupbar');
+  if (!state.loaded || !tokenValid()) { bar.innerHTML = ''; return; }
+  const names = allGroupNames();
+  if (state.group && !names.includes(state.group)) state.group = null;
+  bar.innerHTML = `<button type="button" class="chip${!state.group ? ' on' : ''}" data-filter="">Todos</button>`
+    + groupChips(state.group, 'filter', false)
+    + `<button type="button" class="chip ghost-chip" data-manage>${names.length ? 'Gerir grupos' : '＋ Criar grupo'}</button>`;
 }
 
 function render() {
   const titles = { today: 'Hoje', week: 'Próximos 7 dias', tasks: 'Tarefas' };
   $('#view-title').textContent = titles[state.view];
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
+  renderGroupBar();
   if (!state.loaded) return;
   const fn = { today: renderToday, week: renderWeek, tasks: renderTasks }[state.view];
   $('#content').innerHTML = fn();
 }
 
-/* ---------- formulário ---------- */
+/* ---------- página de detalhes ---------- */
+const findEvent = (key) => state.events.find((e) => evKey(e) === key);
+const findTask = (id) => state.tasks.find((t) => t.id === id);
+
+function openDetail(kind, key) {
+  state.detail = { kind, key };
+  renderDetail();
+  const p = $('#detail');
+  p.classList.remove('hidden');
+  p.scrollTop = 0;
+  document.body.classList.add('noscroll');
+  if (!history.state || !history.state.detail) history.pushState({ detail: true }, '');
+}
+function hideDetail() {
+  state.detail = null;
+  $('#detail').classList.add('hidden');
+  document.body.classList.remove('noscroll');
+}
+function closeDetail() {
+  if (history.state && history.state.detail) history.back();
+  else hideDetail();
+}
+
+const STATUS = { accepted: ['✓', 'Vai'], declined: ['✕', 'Não vai'], tentative: ['?', 'Talvez'], needsAction: ['•', 'Sem resposta'] };
+
+function reminderText(e) {
+  const r = e.reminders;
+  if (!r || r.useDefault) return 'Lembrete padrão do calendário';
+  if (!r.overrides || !r.overrides.length) return 'Sem lembretes';
+  return r.overrides.map((o) => fmtMinutes(o.minutes)).join(', ');
+}
+
+function eventDetailHtml(e) {
+  const m = evMeta(e);
+  const s = evStart(e), en = evEnd(e);
+  let dateLine, timeLine;
+  if (!e.start.dateTime) {
+    const last = addDays(en, -1);
+    dateLine = sameDay(s, last) ? longDate(s) : `${longDate(s)} – ${longDate(last)}`;
+    timeLine = 'Dia inteiro';
+  } else if (sameDay(s, en)) {
+    dateLine = longDate(s);
+    timeLine = `${hm(s)} – ${hm(en)}`;
+  } else {
+    dateLine = `${longDate(s)}, ${hm(s)}`;
+    timeLine = `até ${longDate(en)}, ${hm(en)}`;
+  }
+  const entry = ((e.conferenceData && e.conferenceData.entryPoints) || []).find((p) => p.entryPointType === 'video');
+  const video = safeUrl(e.hangoutLink || (entry && entry.uri));
+  const self = (e.attendees || []).find((a) => a.self);
+  const canRsvp = self && !(e.organizer && e.organizer.self);
+  const guests = (e.attendees || []).filter((a) => !a.resource);
+  const desc = htmlToText(e.description);
+  const organizer = e.organizer && !e.organizer.self && (e.organizer.displayName || e.organizer.email);
+
+  return `
+  <div class="d-hero" style="--c:${safeColor(e._color)}">
+    <h2>${esc(e.summary || '(sem título)')}</h2>
+    <p class="d-when">${esc(dateLine)}</p>
+    <p class="d-time">${esc(timeLine)} <span class="pill">${esc(relTime(s, en))}</span></p>
+    ${e.recurringEventId ? '<p class="d-muted small">🔁 Evento recorrente</p>' : ''}
+  </div>
+  ${video !== '#' ? `<a class="d-btn primary" href="${esc(video)}" target="_blank" rel="noopener">🎥 Entrar na videochamada</a>` : ''}
+  ${canRsvp ? `<section class="d-card"><h3>Vais?</h3><div class="seg rsvp">${[['accepted', 'Sim'], ['tentative', 'Talvez'], ['declined', 'Não']]
+    .map(([v, l]) => `<button type="button" data-rsvp="${v}" class="${self.responseStatus === v ? 'active' : ''}">${l}</button>`).join('')}</div></section>` : ''}
+  <section class="d-card"><h3>Grupo</h3><div class="chips">${groupChips(m.group, 'setgroup')}</div></section>
+  <section class="d-card">
+    <h3>As minhas notas <span id="notes-status" class="d-status"></span></h3>
+    <textarea id="detail-notes" rows="3" maxlength="1000" placeholder="Notas só tuas: o que levar, o que preparar…">${esc(m.notes)}</textarea>
+    ${!e._writable ? '<p class="d-muted small">Este calendário é só de leitura, por isso as notas e o grupo ficam guardados só neste dispositivo.</p>' : ''}
+  </section>
+  <section class="d-card d-list">
+    <div class="d-row"><span>📅</span><span><i class="dot" style="background:${safeColor(e._color)}"></i>${esc(e._cal || '')}</span></div>
+    ${e.location ? `<a class="d-row" href="https://www.google.com/maps/search/?api=1&query=${enc(e.location)}" target="_blank" rel="noopener"><span>📍</span><span>${esc(e.location)}<small>Abrir no mapa</small></span></a>` : ''}
+    <div class="d-row"><span>🔔</span><span>${esc(reminderText(e))}</span></div>
+    ${organizer ? `<div class="d-row"><span>👤</span><span>Organizado por ${esc(organizer)}</span></div>` : ''}
+  </section>
+  ${desc ? `<section class="d-card"><h3>Descrição</h3><p class="d-desc">${linkify(desc)}</p></section>` : ''}
+  ${guests.length ? `<section class="d-card"><h3>Convidados (${guests.length})</h3>${guests.map((a) => {
+    const [icon, label] = STATUS[a.responseStatus] || STATUS.needsAction;
+    return `<div class="d-guest"><span class="st st-${esc(a.responseStatus || 'needsAction')}" title="${label}">${icon}</span>
+      <span>${esc(a.displayName || a.email)}${a.organizer ? ' <small>organizador</small>' : ''}${a.self ? ' <small>tu</small>' : ''}</span></div>`;
+  }).join('')}</section>` : ''}
+  <div class="d-foot">
+    ${navigator.share ? '<button type="button" class="d-btn" id="d-share">Partilhar</button>' : ''}
+    <a class="d-btn" href="${esc(safeUrl(e.htmlLink))}" target="_blank" rel="noopener">Abrir no Google Calendar</a>
+  </div>`;
+}
+
+function taskDetailHtml(t) {
+  const m = taskMeta(t);
+  const due = taskDue(t);
+  return `
+  <div class="d-hero" style="--c:var(--accent)">
+    <h2>${esc(t.title)}</h2>
+    <p class="d-when">${due ? esc(longDate(due)) : 'Sem data'}${m.time ? ` · ${m.time}` : ''}</p>
+    ${due && due < today() ? '<p class="d-time"><span class="pill late">Atrasada</span></p>' : ''}
+  </div>
+  <button type="button" class="d-btn primary" id="d-complete">✓ Marcar como feita</button>
+  <section class="d-card"><h3>Grupo</h3><div class="chips">${groupChips(m.group, 'settaskgroup')}</div></section>
+  ${m.notes ? `<section class="d-card"><h3>Notas</h3><p class="d-desc">${linkify(m.notes)}</p></section>` : ''}`;
+}
+
+function renderDetail() {
+  const d = state.detail;
+  if (!d) return;
+  const body = $('#detail-body');
+  if (d.kind === 'event') {
+    const e = findEvent(d.key);
+    if (!e) { hideDetail(); return; }
+    body.innerHTML = eventDetailHtml(e);
+    $('#detail-edit').classList.toggle('hidden', !canEdit(e));
+    $('#detail-delete').classList.toggle('hidden', !e._writable);
+  } else {
+    const t = findTask(d.key);
+    if (!t) { hideDetail(); return; }
+    body.innerHTML = taskDetailHtml(t);
+    $('#detail-edit').classList.remove('hidden');
+    $('#detail-delete').classList.remove('hidden');
+  }
+}
+
+async function onDetailClick(ev) {
+  const d = state.detail;
+  if (!d) return;
+  const el = ev.target.closest('button');
+  if (!el) return;
+  try {
+    if (el.dataset.manage !== undefined) { openGroups(); return; }
+    if (d.kind === 'event') {
+      const e = findEvent(d.key);
+      if (el.dataset.setgroup !== undefined) {
+        const cur = evMeta(e).group;
+        await setEvMeta(e, { group: cur === el.dataset.setgroup ? '' : el.dataset.setgroup });
+        renderDetail(); render();
+      } else if (el.dataset.rsvp) {
+        const attendees = e.attendees.map((a) => (a.self ? { ...a, responseStatus: el.dataset.rsvp } : a));
+        const upd = await api(`${CAL}/calendars/${enc(e._calId)}/events/${enc(e.id)}`, { method: 'PATCH', body: JSON.stringify({ attendees }) });
+        replaceEvent(e, upd);
+        renderDetail();
+        toast('Resposta enviada ✓');
+      } else if (el.id === 'd-share') {
+        const s = evStart(e);
+        const when = e.start.dateTime ? `${longDate(s)}, ${hm(s)}` : longDate(s);
+        navigator.share({ title: e.summary, text: [e.summary, when, e.location].filter(Boolean).join('\n') }).catch(() => {});
+      }
+    } else {
+      const t = findTask(d.key);
+      if (el.dataset.settaskgroup !== undefined) {
+        const m = taskMeta(t);
+        m.group = m.group === el.dataset.settaskgroup ? '' : el.dataset.settaskgroup;
+        await patchTask(t, { notes: buildTaskNotes(m) });
+        renderDetail(); render();
+      } else if (el.id === 'd-complete') {
+        closeDetail();
+        completeTask(t.id);
+      }
+    }
+  } catch (err) { fail(err); }
+}
+
+let notesTimer;
+function onDetailInput(ev) {
+  if (ev.target.id !== 'detail-notes' || !state.detail) return;
+  const key = state.detail.key;
+  const value = ev.target.value;
+  $('#notes-status').textContent = 'a guardar…';
+  clearTimeout(notesTimer);
+  notesTimer = setTimeout(async () => {
+    const e = findEvent(key);
+    if (!e) return;
+    try {
+      await setEvMeta(e, { notes: value });
+      const st = $('#notes-status');
+      if (st) st.textContent = 'guardado ✓';
+    } catch (err) { fail(err); }
+  }, 700);
+}
+
+async function deleteCurrent() {
+  const d = state.detail;
+  if (!d) return;
+  try {
+    if (d.kind === 'event') {
+      const e = findEvent(d.key);
+      const msg = e.recurringEventId ? 'Apagar só esta ocorrência do evento?' : `Apagar "${e.summary || 'evento'}" do Google Calendar?`;
+      if (!await confirmDialog(msg)) return;
+      await api(`${CAL}/calendars/${enc(e._calId)}/events/${enc(e.id)}`, { method: 'DELETE' });
+      state.events = state.events.filter((x) => evKey(x) !== d.key);
+      toast('Evento apagado');
+    } else {
+      const t = findTask(d.key);
+      if (!await confirmDialog(`Apagar a tarefa "${t.title}"?`)) return;
+      await api(`${TASKS}/lists/@default/tasks/${enc(t.id)}`, { method: 'DELETE' });
+      state.tasks = state.tasks.filter((x) => x.id !== t.id);
+      toast('Tarefa apagada');
+    }
+    saveCache();
+    closeDetail();
+    render();
+  } catch (err) { fail(err); }
+}
+
+function editCurrent() {
+  const d = state.detail;
+  if (!d) return;
+  if (d.kind === 'event') openSheet({ event: findEvent(d.key) });
+  else openSheet({ task: findTask(d.key) });
+}
+
+/* ---------- grupos (gestão) ---------- */
+function renderGroupsSheet() {
+  const names = allGroupNames();
+  $('#groups-list').innerHTML = names.length
+    ? names.map((n) => `<div class="g-row">
+        <button type="button" class="dotbtn" data-cycle="${esc(n)}" style="background:${safeColor(groupColor(n))}" aria-label="Mudar cor de ${esc(n)}"></button>
+        <span>${esc(n)}</span><small>${groupUses(n)} itens</small>
+        <button type="button" class="x" data-delgroup="${esc(n)}" aria-label="Remover ${esc(n)}">✕</button>
+      </div>`).join('')
+    : '<p class="d-muted small">Ainda não tens grupos.</p>';
+  $('#group-swatches').innerHTML = PALETTE.map((c) =>
+    `<button type="button" data-swatch="${c}" class="${c === state.newGroupColor ? 'on' : ''}" style="background:${c}" aria-label="Cor"></button>`).join('');
+}
+
+function openGroups() {
+  renderGroupsSheet();
+  $('#groups-sheet').showModal();
+}
+
+function onGroupsClick(ev) {
+  const el = ev.target.closest('button');
+  if (!el) return;
+  if (el.dataset.swatch) { state.newGroupColor = el.dataset.swatch; renderGroupsSheet(); }
+  else if (el.dataset.cycle) {
+    const name = el.dataset.cycle;
+    const groups = getGroups();
+    const g = groups.find((x) => x.name === name);
+    const next = PALETTE[(PALETTE.indexOf(g ? g.color : '') + 1) % PALETTE.length];
+    if (g) g.color = next; else groups.push({ name, color: next });
+    saveGroups(groups);
+    renderGroupsSheet();
+  } else if (el.dataset.delgroup) {
+    const name = el.dataset.delgroup;
+    saveGroups(getGroups().filter((g) => g.name !== name));
+    if (groupUses(name)) toast(`"${name}" continua nos itens que o usam. Tira-o deles para desaparecer.`);
+    if (state.group === name) state.group = null;
+    renderGroupsSheet();
+  } else if (el.id === 'groups-close') {
+    $('#groups-sheet').close();
+  }
+}
+
+function onGroupAdd(ev) {
+  ev.preventDefault();
+  const input = $('#group-form').gname;
+  const name = input.value.trim().replace(/\s+/g, ' ').slice(0, 30);
+  if (!name) return;
+  const groups = getGroups();
+  if (groups.some((g) => g.name.toLowerCase() === name.toLowerCase())) { toast('Esse grupo já existe.'); return; }
+  groups.push({ name, color: state.newGroupColor });
+  saveGroups(groups);
+  state.newGroupColor = PALETTE[(PALETTE.indexOf(state.newGroupColor) + 1) % PALETTE.length];
+  input.value = '';
+  if ($('#sheet').open) state.formGroup = name;
+  renderGroupsSheet();
+}
+
+function onGroupsClosed() {
+  render();
+  renderDetail();
+  if ($('#sheet').open) renderFormGroups();
+}
+
+/* ---------- formulário (criar e editar) ---------- */
 const quick = { result: null, ignored: false, key: '' };
 
 function applyQuick() {
@@ -420,32 +857,103 @@ function onTitleInput() {
 function toggleQuick() {
   quick.ignored = !quick.ignored;
   if (!quick.ignored) applyQuick();
-  else if (state.addType === 'task') $('#add-form').date.value = '';
+  else if (state.addType === 'task' && !state.editing) $('#add-form').date.value = '';
   renderQuick();
 }
 
 function setAddType(type) {
   state.addType = type;
-  document.querySelectorAll('.seg button').forEach((b) => b.classList.toggle('active', b.dataset.type === type));
+  document.querySelectorAll('.seg button[data-type]').forEach((b) => b.classList.toggle('active', b.dataset.type === type));
   $('.event-only').classList.toggle('hidden', type !== 'event');
   $('#date-label').textContent = type === 'event' ? 'Data' : 'Data (opcional)';
+  $('#notes-label').textContent = type === 'event' ? 'Descrição' : 'Notas';
 }
 
-function openSheet() {
+function renderFormGroups() {
+  $('#form-groups').innerHTML = groupChips(state.formGroup, 'formgroup');
+}
+
+function fillCalendars(selected) {
+  const sel = $('#add-form').calendar;
+  const cals = state.calendars.filter(writable);
+  sel.innerHTML = cals.map((c) => `<option value="${esc(c.id)}">${esc(c.summaryOverride || c.summary)}</option>`).join('')
+    || '<option value="primary">Principal</option>';
+  const prim = cals.find((c) => c.primary);
+  sel.value = selected || (prim && prim.id) || sel.options[0].value;
+}
+
+function reminderValue(e) {
+  const r = e.reminders;
+  if (!r || r.useDefault) return 'default';
+  if (!r.overrides || !r.overrides.length) return 'none';
+  return String(r.overrides[0].minutes);
+}
+function reminderBody(v) {
+  if (v === 'default') return { useDefault: true };
+  if (v === 'none') return { useDefault: false, overrides: [] };
+  return { useDefault: false, overrides: [{ method: 'popup', minutes: Number(v) }] };
+}
+function setReminder(v) {
+  const sel = $('#add-form').reminder;
+  if (![...sel.options].some((o) => o.value === v)) {
+    const o = document.createElement('option');
+    o.value = v; o.textContent = fmtMinutes(Number(v));
+    sel.appendChild(o);
+  }
+  sel.value = v;
+}
+
+function openSheet(opts = {}) {
   const f = $('#add-form');
   f.reset();
-  const now = new Date();
-  const h = Math.min(now.getHours() + 1, 22);
-  const type = state.view === 'tasks' ? 'task' : 'event';
-  f.date.value = type === 'event' ? ymd(now) : '';
-  f.start.value = `${pad(h)}:00`;
-  f.end.value = `${pad(h + 1)}:00`;
+  state.editing = null;
   quick.result = null; quick.ignored = false; quick.key = '';
   renderQuick();
-  setAddType(type);
+  const now = new Date();
+  const h = Math.min(now.getHours() + 1, 22);
+  f.start.value = `${pad(h)}:00`;
+  f.end.value = `${pad(h + 1)}:00`;
+
+  if (opts.event) {
+    const e = opts.event;
+    state.editing = { kind: 'event', e };
+    setAddType('event');
+    const s = evStart(e), en = evEnd(e);
+    f.title.value = e.summary || '';
+    f.date.value = ymd(s);
+    f.allDay.checked = !e.start.dateTime;
+    if (e.start.dateTime) { f.start.value = hm(s); f.end.value = hm(en); }
+    f.location.value = e.location || '';
+    f.notes.value = htmlToText(e.description);
+    fillCalendars(e._calId);
+    setReminder(reminderValue(e));
+    state.formGroup = evMeta(e).group;
+  } else if (opts.task) {
+    const t = opts.task, m = taskMeta(t);
+    state.editing = { kind: 'task', t };
+    setAddType('task');
+    f.title.value = t.title;
+    f.date.value = t.due ? t.due.slice(0, 10) : '';
+    f.notes.value = m.notes;
+    state.formGroup = m.group;
+    state.editTaskTime = m.time;
+  } else {
+    const type = state.view === 'tasks' ? 'task' : 'event';
+    setAddType(type);
+    f.date.value = type === 'event' ? ymd(now) : '';
+    fillCalendars();
+    setReminder('default');
+    state.formGroup = state.group || '';
+  }
+  const editing = !!state.editing;
+  $('#type-seg').classList.toggle('hidden', editing);
+  $('#cal-field').classList.toggle('hidden', editing);
+  $('#sheet-title').textContent = editing ? (state.editing.kind === 'event' ? 'Editar evento' : 'Editar tarefa') : 'Novo';
+  $('#save').textContent = editing ? 'Guardar alterações' : 'Guardar';
+  renderFormGroups();
   toggleTimes();
   $('#sheet').showModal();
-  setTimeout(() => f.title.focus(), 50);
+  if (!editing) setTimeout(() => f.title.focus(), 50);
 }
 
 function toggleTimes() {
@@ -458,40 +966,68 @@ async function onSubmit(ev) {
   const q = quick.result && !quick.ignored ? quick.result : null;
   const title = q ? q.title : f.title.value.trim();
   const date = f.date.value;
-  let notes = f.notes.value.trim();
-  // O Google Tasks só guarda o dia, por isso a hora fica nas notas.
-  if (q && q.time && state.addType === 'task') notes = `🕒 ${q.time}${notes ? '\n' + notes : ''}`;
+  const notes = f.notes.value.trim();
+  const ed = state.editing;
   if (!title) return;
   const btn = $('#save');
   btn.disabled = true;
   try {
     if (state.addType === 'event') {
       if (!date) { toast('Escolhe a data.'); return; }
-      const body = { summary: title };
-      if (notes) body.description = notes;
+      const body = { summary: title, location: f.location.value.trim(), reminders: reminderBody(f.reminder.value) };
+      if (!ed || notes !== htmlToText(ed.e.description)) body.description = notes;
       if (f.allDay.checked) {
+        let span = 1;
+        if (ed && !ed.e.start.dateTime) span = Math.max(1, Math.round((evEnd(ed.e) - evStart(ed.e)) / 86400000));
         body.start = { date };
-        body.end = { date: ymd(addDays(parseYmd(date), 1)) };
+        body.end = { date: ymd(addDays(parseYmd(date), span)) };
+        if (ed) { Object.assign(body.start, { dateTime: null, timeZone: null }); Object.assign(body.end, { dateTime: null, timeZone: null }); }
       } else {
         const s = f.start.value, e = f.end.value;
         if (!s || !e) { toast('Indica a hora de início e fim.'); return; }
         const endDate = e <= s ? ymd(addDays(parseYmd(date), 1)) : date;
         body.start = { dateTime: `${date}T${s}:00`, timeZone: TZ };
         body.end = { dateTime: `${endDate}T${e}:00`, timeZone: TZ };
+        if (ed) { body.start.date = null; body.end.date = null; }
       }
-      await api(`${CAL}/calendars/primary/events`, { method: 'POST', body: JSON.stringify(body) });
-      await loadEvents();
-      toast('Evento adicionado ao Google Calendar ✓');
+      if (ed) {
+        const old = ed.e;
+        if (old._writable) {
+          const priv = { ...((old.extendedProperties && old.extendedProperties.private) || {}), agendaGroup: state.formGroup || '' };
+          body.extendedProperties = { private: priv };
+        }
+        const upd = await api(`${CAL}/calendars/${enc(old._calId)}/events/${enc(old.id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+        const merged = replaceEvent(old, upd);
+        if (!old._writable) await setEvMeta(merged, { group: state.formGroup });
+        state.events.sort((a, b) => evStart(a) - evStart(b));
+        toast('Evento atualizado ✓');
+      } else {
+        if (state.formGroup) body.extendedProperties = { private: { agendaGroup: state.formGroup } };
+        if (!body.location) delete body.location;
+        const calId = f.calendar.value || 'primary';
+        await api(`${CAL}/calendars/${enc(calId)}/events`, { method: 'POST', body: JSON.stringify(body) });
+        await loadEvents();
+        saveCache();
+        toast('Evento adicionado ao Google Calendar ✓');
+      }
     } else {
-      const body = { title };
-      if (notes) body.notes = notes;
-      if (date) body.due = `${date}T00:00:00.000Z`;
-      await api(`${TASKS}/lists/@default/tasks`, { method: 'POST', body: JSON.stringify(body) });
-      await loadTasks();
-      toast('Tarefa adicionada ✓');
+      const time = (q && q.time) || (ed ? state.editTaskTime : '');
+      const fullNotes = buildTaskNotes({ time, group: state.formGroup, notes });
+      if (ed) {
+        await patchTask(ed.t, { title, notes: fullNotes, due: date ? `${date}T00:00:00.000Z` : null });
+        toast('Tarefa atualizada ✓');
+      } else {
+        const body = { title, notes: fullNotes };
+        if (date) body.due = `${date}T00:00:00.000Z`;
+        await api(`${TASKS}/lists/@default/tasks`, { method: 'POST', body: JSON.stringify(body) });
+        await loadTasks();
+        saveCache();
+        toast('Tarefa adicionada ✓');
+      }
     }
     $('#sheet').close();
     render();
+    renderDetail();
   } catch (err) {
     if (err.message === 'auth') $('#sheet').close();
     else toast('Erro: ' + err.message);
@@ -502,40 +1038,73 @@ async function onSubmit(ev) {
 
 /* ---------- arranque ---------- */
 function init() {
-  const label = fmtDay(new Date(), { weekday: 'long', day: 'numeric', month: 'long' });
-  $('#today-label').textContent = label.charAt(0).toUpperCase() + label.slice(1);
+  $('#today-label').textContent = cap(fmtDay(new Date(), { weekday: 'long', day: 'numeric', month: 'long' }));
 
   document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => {
     state.view = b.dataset.view; render(); window.scrollTo({ top: 0 });
   }));
-  document.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => setAddType(b.dataset.type)));
+  document.querySelectorAll('.seg button[data-type]').forEach((b) => b.addEventListener('click', () => setAddType(b.dataset.type)));
   $('#login-btn').addEventListener('click', login);
-  $('#refresh').addEventListener('click', () => tokenValid() ? loadAll() : login());
-  $('#fab').addEventListener('click', openSheet);
+  $('#refresh').addEventListener('click', () => (tokenValid() ? loadAll() : login()));
+  $('#fab').addEventListener('click', () => openSheet());
   $('#cancel').addEventListener('click', () => $('#sheet').close());
   $('#add-form').addEventListener('submit', onSubmit);
   $('#add-form').allDay.addEventListener('change', toggleTimes);
   $('#add-form').title.addEventListener('input', onTitleInput);
   $('#quick-hint').addEventListener('click', toggleQuick);
-  $('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('#sheet').close(); });
-  $('#content').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-task]');
-    if (b) { b.classList.add('done'); setTimeout(() => completeTask(b.dataset.task), 250); }
+  $('#form-groups').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.manage !== undefined) openGroups();
+    else if (b.dataset.formgroup !== undefined) {
+      state.formGroup = state.formGroup === b.dataset.formgroup ? '' : b.dataset.formgroup;
+      renderFormGroups();
+    }
   });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && tokenValid()) loadAll();
+  $('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('#sheet').close(); });
+
+  $('#content').addEventListener('click', (e) => {
+    const done = e.target.closest('[data-task]');
+    if (done) { done.classList.add('done'); setTimeout(() => completeTask(done.dataset.task), 250); return; }
+    const evb = e.target.closest('[data-ev]');
+    if (evb) { openDetail('event', evb.dataset.ev); return; }
+    const tb = e.target.closest('[data-task-open]');
+    if (tb) openDetail('task', tb.dataset.taskOpen);
+  });
+  $('#groupbar').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.manage !== undefined) openGroups();
+    else if (b.dataset.filter !== undefined) { state.group = b.dataset.filter || null; render(); }
   });
 
-  // Mostra o que estava em cache enquanto carrega
+  $('#detail-back').addEventListener('click', closeDetail);
+  $('#detail-edit').addEventListener('click', editCurrent);
+  $('#detail-delete').addEventListener('click', deleteCurrent);
+  $('#detail-body').addEventListener('click', onDetailClick);
+  $('#detail-body').addEventListener('input', onDetailInput);
+  window.addEventListener('popstate', () => { if (state.detail) hideDetail(); });
+
+  $('#groups-sheet').addEventListener('click', onGroupsClick);
+  $('#groups-sheet').addEventListener('close', onGroupsClosed);
+  $('#group-form').addEventListener('submit', onGroupAdd);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && tokenValid() && !state.detail && !$('#sheet').open) loadAll();
+  });
+
   const cache = store.get('cache');
-  if (cache) { state.events = cache.events || []; state.tasks = cache.tasks || []; state.loaded = true; render(); }
+  if (cache) {
+    state.events = cache.events || []; state.tasks = cache.tasks || []; state.calendars = cache.calendars || [];
+    state.loaded = true;
+  }
 
   const auth = store.get('auth');
   if (auth && auth.expires > Date.now()) {
     state.token = auth.token; state.expires = auth.expires;
-    showApp(); loadAll();
+    showApp(); render(); loadAll();
   } else {
-    needLogin();
+    needLogin(); render();
   }
   initAuth();
 
