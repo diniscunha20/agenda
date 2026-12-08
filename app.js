@@ -22,6 +22,7 @@ const state = {
   group: null,        // filtro de grupo ativo
   expandedDay: null,  // dia aberto na vista Semana (yyyy-mm-dd)
   dayOffset: 0,       // dia mostrado na aba Hoje (0 = hoje)
+  weekOffset: 0,      // semana mostrada na aba Semana (0 = próximos 7 dias)
   detail: null,       // { kind: 'event'|'task', key }
   editing: null,      // { kind, e|t } quando o formulário está a editar
   formGroup: '',      // grupo escolhido no formulário
@@ -474,11 +475,15 @@ async function fetchEvents(start, end) {
       .catch((err) => { if (err.message === 'auth') throw err; return []; })));
   return lists.flat().filter((e) => e.status !== 'cancelled' && e.start);
 }
-async function ensureEventsFor(day) {
+const loadedRanges = [];
+async function ensureEventsFor(day, days = 1) {
   if (!tokenValid() || !evRange.start) return;
-  if (day >= evRange.start && day < evRange.end) return;
+  const start = startOfDay(day), end = addDays(start, days);
+  const covered = (a, b) => (a >= evRange.start && b <= evRange.end) || loadedRanges.some(([x, y]) => a >= x && b <= y);
+  if (covered(start, end)) return;
+  loadedRanges.push([start, end]);
   try {
-    const extra = await fetchEvents(startOfDay(day), addDays(startOfDay(day), 1));
+    const extra = await fetchEvents(start, end);
     const keys = new Set(state.events.map(evKey));
     state.events = state.events.concat(extra.filter((e) => !keys.has(evKey(e)))).sort((a, b) => evStart(a) - evStart(b));
     render();
@@ -690,8 +695,25 @@ function quickAddHtml(day) {
   </div>`;
 }
 
+const weekStart = () => addDays(today(), 7 * state.weekOffset);
+function weekRangeLabel(long) {
+  const a = weekStart(), b = addDays(a, DAYS - 1);
+  const o = long ? { day: 'numeric', month: 'long' } : { day: 'numeric', month: 'short' };
+  return a.getMonth() === b.getMonth()
+    ? `${a.getDate()} – ${fmtDay(b, o)}`
+    : `${fmtDay(a, o)} – ${fmtDay(b, o)}`;
+}
+function changeWeek(delta) {
+  const prev = state.weekOffset;
+  state.weekOffset = delta === 0 ? 0 : state.weekOffset + delta;
+  if (state.weekOffset === prev) return;
+  state.expandedDay = null;
+  render(state.weekOffset > prev ? 'slide-l' : 'slide-r');
+  ensureEventsFor(weekStart(), DAYS);
+}
+
 function renderWeek() {
-  const t0 = today();
+  const t0 = weekStart();
   let html = '';
   for (let i = 0; i < DAYS; i++) {
     const day = addDays(t0, i);
@@ -700,7 +722,7 @@ function renderWeek() {
     const evs = eventsOnDay(day);
     const tasks = openFirst(state.tasks.filter((t) => { const d = taskDue(t); return d && +d === +day && visibleTask(t); }));
     const inner = evs.map((e) => eventHtml(e, day)).join('') + tasks.map((t) => taskHtml(t, false)).join('');
-    html += `<section class="group day-col${i === 0 ? ' is-today' : ''}${open ? ' expanded' : ''}" data-k="d:${k}">
+    html += `<section class="group day-col${sameDay(day, today()) ? ' is-today' : ''}${open ? ' expanded' : ''}" data-k="d:${k}">
       <h3><button type="button" class="day-head" data-expand="${k}" aria-expanded="${open}">
         <span>${dayName(day)}</span>${evs.length + tasks.length ? `<span class="cnt">${evs.length + tasks.length}</span>` : ''}
         <span class="day-add">${icon(open ? 'x' : 'plus', 15)}</span></button></h3>
@@ -865,14 +887,23 @@ function render(anim) {
   const titles = { today: 'Hoje', week: matchMedia('(max-width: 959px)').matches ? 'Semana' : 'Próximos 7 dias', tasks: 'Tarefas' };
   const sd = selectedDay();
   const shortDay = ['Hoje', 'Amanhã', 'Ontem'].includes(dayName(sd)) ? dayName(sd) : cap(fmtDay(sd, { weekday: 'short', day: 'numeric', month: 'numeric' }));
-  const base = state.view === 'today' ? (matchMedia('(max-width: 959px)').matches ? shortDay : dayName(sd)) : titles[state.view];
-  $('#title-row').classList.toggle('day-mode', state.view === 'today');
-  $('#eyebrow-row').classList.toggle('day-mode', state.view === 'today');
-  $('#day-today').classList.toggle('hidden', state.view !== 'today' || state.dayOffset === 0);
-  $('#day-input').value = ymd(selectedDay());
+  const weekTitle = state.weekOffset === 0 ? titles.week
+    : state.weekOffset === 1 ? 'Próxima semana' : state.weekOffset === -1 ? 'Semana passada' : weekRangeLabel(false);
+  const base = state.view === 'today' ? (matchMedia('(max-width: 959px)').matches ? shortDay : dayName(sd))
+    : state.view === 'week' ? weekTitle : titles[state.view];
+  const nav = state.view === 'today' || state.view === 'week';
+  $('#title-row').classList.toggle('day-mode', nav);
+  $('#eyebrow-row').classList.toggle('day-mode', nav);
+  $('#day-today').classList.toggle('hidden', !((state.view === 'today' && state.dayOffset !== 0) || (state.view === 'week' && state.weekOffset !== 0)));
+  $('#day-today').querySelector('.lbl').textContent = state.view === 'week' ? 'Esta semana' : 'Hoje';
+  $('#day-prev').setAttribute('aria-label', state.view === 'week' ? 'Semana anterior' : 'Dia anterior');
+  $('#day-next').setAttribute('aria-label', state.view === 'week' ? 'Semana seguinte' : 'Dia seguinte');
+  $('#day-input').value = ymd(state.view === 'week' ? weekStart() : selectedDay());
   $('#view-title').textContent = state.group ? `${base} · ${state.group}` : base;
   const small = matchMedia('(max-width: 959px)').matches && state.view === 'today';
-  $('#today-label').textContent = cap(fmtDay(state.view === 'today' ? selectedDay() : new Date(), { weekday: small ? 'short' : 'long', day: 'numeric', month: small ? 'short' : 'long' }));
+  $('#today-label').textContent = state.view === 'week'
+    ? cap(weekRangeLabel(!matchMedia('(max-width: 959px)').matches))
+    : cap(fmtDay(state.view === 'today' ? selectedDay() : new Date(), { weekday: small ? 'short' : 'long', day: 'numeric', month: small ? 'short' : 'long' }));
   document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
   moveIndicator();
   renderGroupBar();
@@ -890,7 +921,11 @@ function render(anim) {
 }
 
 function switchView(view) {
-  if (view === state.view) { if (view === 'today' && state.dayOffset !== 0) changeDay(0); return; }
+  if (view === state.view) {
+    if (view === 'today' && state.dayOffset !== 0) changeDay(0);
+    if (view === 'week' && state.weekOffset !== 0) changeWeek(0);
+    return;
+  }
   const dir = VIEW_ORDER.indexOf(view) > VIEW_ORDER.indexOf(state.view) ? 'slide-l' : 'slide-r';
   state.view = view;
   render(dir);
@@ -2178,15 +2213,23 @@ function init() {
   });
   $('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') $('#sheet').close(); });
 
-  $('#day-prev').addEventListener('click', () => changeDay(-1));
-  $('#day-next').addEventListener('click', () => changeDay(1));
-  $('#day-today').addEventListener('click', () => changeDay(0));
+  $('#day-prev').addEventListener('click', () => (state.view === 'week' ? changeWeek(-1) : changeDay(-1)));
+  $('#day-next').addEventListener('click', () => (state.view === 'week' ? changeWeek(1) : changeDay(1)));
+  $('#day-today').addEventListener('click', () => (state.view === 'week' ? changeWeek(0) : changeDay(0)));
   $('#day-pick').addEventListener('click', () => {
     const inp = $('#day-input');
     inp.value = ymd(selectedDay());
     try { inp.showPicker(); } catch { inp.focus(); inp.click(); }
   });
-  $('#day-input').addEventListener('change', (e) => { if (e.target.value) goToDay(parseYmd(e.target.value)); });
+  $('#day-input').addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    const picked = parseYmd(e.target.value);
+    if (state.view === 'week') {
+      const target = Math.floor((picked - today()) / (7 * 86400000));
+      if (target !== state.weekOffset) changeWeek(target - state.weekOffset);
+    }
+    else goToDay(picked);
+  });
   $('#content').addEventListener('submit', async (e) => {
     const f = e.target.closest('.qa-form');
     if (!f) return;
@@ -2228,14 +2271,16 @@ function init() {
   });
   let touch = null;
   $('#content').addEventListener('touchstart', (e) => {
-    if (state.view !== 'today' || e.touches.length !== 1) { touch = null; return; }
+    if ((state.view !== 'today' && state.view !== 'week') || e.touches.length !== 1) { touch = null; return; }
     touch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
   }, { passive: true });
   $('#content').addEventListener('touchend', (e) => {
     if (!touch) return;
     const dx = e.changedTouches[0].clientX - touch.x;
     const dy = e.changedTouches[0].clientY - touch.y;
-    if (Math.abs(dx) > 70 && Math.abs(dy) < 45 && Date.now() - touch.t < 600) changeDay(dx < 0 ? 1 : -1);
+    if (Math.abs(dx) > 70 && Math.abs(dy) < 45 && Date.now() - touch.t < 600) {
+      if (state.view === 'week') changeWeek(dx < 0 ? 1 : -1); else changeDay(dx < 0 ? 1 : -1);
+    }
     touch = null;
   }, { passive: true });
   $('#groupbar').addEventListener('click', (e) => {
