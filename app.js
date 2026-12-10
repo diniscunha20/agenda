@@ -784,6 +784,7 @@ function renderGroupBar() {
 
 /* Atualiza só o que mudou: mantém os elementos existentes (sem repetir animações nem perder foco)
    e faz os restantes deslizarem para o novo sítio. O elemento tocado fica no mesmo lugar do ecrã. */
+const IMG_RE = /^!\[[^\]\n]*\]\(img:([A-Za-z0-9_-]+)\)\s*$/;
 const keyOf = (n) => (n.nodeType === 1 ? n.getAttribute('data-k') : null);
 function morphNode(from, to) {
   for (const a of [...from.attributes]) if (!to.hasAttribute(a.name)) from.removeAttribute(a.name);
@@ -1157,6 +1158,7 @@ function taskDetailHtml(t) {
 }
 
 function renderDetail() {
+  setTimeout(() => hydrateImages($('#detail')), 0);
   const d = state.detail;
   if (!d) return;
   const body = $('#detail-body');
@@ -1699,7 +1701,7 @@ async function loadPages() {
   if (!state.driveOk || !tokenValid()) return;
   try {
     const d = await api(`${DRIVE}/files?spaces=appDataFolder&fields=files(id,name,modifiedTime)&pageSize=1000`);
-    await Promise.all((d.files || []).map(async (f) => {
+    await Promise.all((d.files || []).filter((f) => /^(group|task):/.test(f.name)).map(async (f) => {
       const p = state.pages[f.name];
       const mod = Date.parse(f.modifiedTime);
       if (p && p.dirty) { p.id = p.id || f.id; return; }
@@ -1817,7 +1819,8 @@ function renderMd(src, interactive = true) {
       out.push(`<li class="bullet"><span>${mdInline(m[1])}</span></li>`);
     } else {
       closeList();
-      if ((m = line.match(/^(#{1,3}) (.*)$/))) out.push(`<h${m[1].length + 2}>${mdInline(m[2])}</h${m[1].length + 2}>`);
+      if ((m = line.match(IMG_RE))) out.push(`<figure class="md-img"><img data-img-src="${esc(m[1])}" alt="Foto"></figure>`);
+      else if ((m = line.match(/^(#{1,3}) (.*)$/))) out.push(`<h${m[1].length + 2}>${mdInline(m[2])}</h${m[1].length + 2}>`);
       else if (!line.trim()) out.push('<div class="sp"></div>');
       else out.push(`<p>${mdInline(line)}</p>`);
     }
@@ -1829,7 +1832,7 @@ function renderMd(src, interactive = true) {
 /* --- cartões que levam às páginas --- */
 function groupPageCard(name) {
   const key = `group:${name}`;
-  const first = pageContent(key).split('\n').find((l) => l.trim()) || 'Brainstorm, ponto de situação, próximos passos…';
+  const first = (pageContent(key).split('\n').find((l) => l.trim()) || 'Brainstorm, ponto de situação, próximos passos…').replace(IMG_RE, 'Foto');
   return `<button type="button" class="page-card" data-k="pc" data-open-page="${esc(key)}" style="--c:${safeColor(groupColor(name))}">
     <span class="pc-icon">${icon('notebook-pen', 20)}</span>
     <span class="pc-body"><b>Página de ${esc(name)}</b><small>${esc(first.replace(/@\[([^\]]+)\]\([^)]+\)/g, '@$1').replace(/^[#\-*\s[\]x]+/i, ''))}</small></span>
@@ -1874,6 +1877,7 @@ function onPageHidden() {
 function renderPage() {
   const pg = state.page;
   if (!pg) return;
+  setTimeout(() => hydrateImages($('#page')), 0);
   const content = pageContent(pg.key);
   $('#page-kind').textContent = pg.key.startsWith('group:') ? 'Página do grupo' : 'Página da tarefa';
   $('#page-title').textContent = pageTitle(pg.key);
@@ -1923,8 +1927,11 @@ function chipEl(kind, id, title) {
   const live = item && !(kind === 't' && isDone(item));
   return `<span class="mention${live ? '' : ' done'}" contenteditable="false" data-k="${kind}" data-id="${esc(id)}" data-title="${esc(label)}">${icon(live ? (kind === 't' ? 'square-check' : 'calendar') : (kind === 't' ? 'check-check' : 'calendar'), 14)}${esc(label)}</span>`;
 }
+const imgBlockHtml = (id) => `<div class="l-img" contenteditable="false" data-img="${esc(id)}"><img data-img-src="${esc(id)}" alt="Foto"><button type="button" class="img-x" aria-label="Remover foto">${icon('x', 16)}</button></div>`;
 function mdToEditorHtml(src) {
   return src.split('\n').map((line) => {
+    const im = line.match(IMG_RE);
+    if (im) return imgBlockHtml(im[1]);
     const html = esc(line).replace(/@\[([^\]\n]+)\]\((t|e):([^)\s]+)\)/g, (_, title, k, id) => {
       // o texto já foi escapado: desfazemos o escape só para guardar o título/id nos atributos
       const un = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
@@ -1940,6 +1947,9 @@ function serializeEditor(root) {
       if (n.nodeType === 3) out += n.nodeValue.replace(/ /g, ' ');
       else if (n.nodeType === 1) {
         if (n.classList.contains('mention')) out += mentionText(n.dataset.k, n.dataset.id, n.dataset.title).trimEnd();
+        else if (n.classList.contains('l-img')) {
+          if (n.dataset.img) { if (out && !out.endsWith('\n')) out += '\n'; out += `![](img:${n.dataset.img})\n`; }
+        }
         else if (n.tagName === 'BR') out += '\n';
         else if (n.tagName === 'DIV' || n.tagName === 'P') {
           if (out && !out.endsWith('\n')) out += '\n';
@@ -1954,7 +1964,7 @@ function serializeEditor(root) {
 }
 function styleLines() {
   for (const el of $('#page-text').children) {
-    if (el.tagName === 'DIV') el.className = lineClass(el.textContent);
+    if (el.tagName === 'DIV' && !el.classList.contains('l-img')) el.className = lineClass(el.textContent);
   }
 }
 function caretToEnd(el) {
@@ -1967,6 +1977,7 @@ function caretToEnd(el) {
 }
 
 function setEditing(on) {
+  setTimeout(() => hydrateImages($('#page')), 0);
   const pg = state.page;
   if (!pg) return;
   pg.editing = on;
@@ -2008,6 +2019,7 @@ function insertAtLineStart(prefix) {
   onPageInput();
 }
 function onToolbarClick(e) {
+  if (e.target.closest('[data-photo]')) { e.preventDefault(); $('#photo-input').click(); return; }
   const b = e.target.closest('[data-ins]');
   if (!b) return;
   e.preventDefault();
@@ -2132,9 +2144,128 @@ function onPageKeydown(e) {
 }
 
 function onPagePaste(e) {
+  const cd = e.clipboardData || window.clipboardData;
+  const files = [...(cd.files || [])].filter((f) => f.type.startsWith('image/'));
   e.preventDefault();
-  const text = (e.clipboardData || window.clipboardData).getData('text/plain');
-  document.execCommand('insertText', false, text);
+  if (files.length) { addPhotos(files); return; }
+  document.execCommand('insertText', false, cd.getData('text/plain'));
+}
+
+/* ---------- fotos nas páginas (guardadas na pasta privada da app na Drive) ---------- */
+const IMG_CACHE = 'agenda-img-v1';
+const imgUrls = new Map(); // id -> URL local (blob)
+const imgKey = (id) => `https://agenda.local/img/${id}`;
+
+async function imageUrl(id) {
+  if (imgUrls.has(id)) return imgUrls.get(id);
+  let blob = null;
+  try { const hit = await (await caches.open(IMG_CACHE)).match(imgKey(id)); if (hit) blob = await hit.blob(); } catch { /* sem cache */ }
+  if (!blob) {
+    if (!tokenValid()) return null;
+    const res = await fetch(`${DRIVE}/files/${enc(id)}?alt=media`, { headers: { Authorization: 'Bearer ' + state.token } });
+    if (!res.ok) return null;
+    blob = await res.blob();
+    try { await (await caches.open(IMG_CACHE)).put(imgKey(id), new Response(blob)); } catch { /* sem cache */ }
+  }
+  const url = URL.createObjectURL(blob);
+  imgUrls.set(id, url);
+  return url;
+}
+
+function hydrateImages(root = document) {
+  root.querySelectorAll('img[data-img-src]:not([src])').forEach(async (img) => {
+    img.setAttribute('src', 'data:image/gif;base64,R0lGODlhAQABAAAAACw=');
+    img.classList.add('loading');
+    const url = await imageUrl(img.dataset.imgSrc).catch(() => null);
+    if (url) { img.src = url; img.classList.remove('loading'); } else img.classList.add('broken');
+  });
+}
+
+// Reduz a foto (máx. 1600 px, JPEG) para poupar espaço e acelerar.
+function shrinkImage(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(img, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(url);
+      cv.toBlob((b) => (b ? resolve(b) : reject(new Error('imagem'))), 'image/jpeg', 0.82);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Não foi possível abrir a imagem')); };
+    img.src = url;
+  });
+}
+
+async function uploadImage(blob) {
+  const b = 'agendaimg' + Math.random().toString(36).slice(2);
+  const meta = JSON.stringify({ name: `img-${Date.now()}.jpg`, parents: ['appDataFolder'], mimeType: 'image/jpeg' });
+  const body = new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: image/jpeg\r\n\r\n`, blob, `\r\n--${b}--`]);
+  const f = await api(`${DRIVE_UP}/files?uploadType=multipart&fields=id`, { method: 'POST', body, headers: { 'Content-Type': `multipart/related; boundary=${b}` } });
+  imgUrls.set(f.id, URL.createObjectURL(blob));
+  try { await (await caches.open(IMG_CACHE)).put(imgKey(f.id), new Response(blob)); } catch { /* sem cache */ }
+  return f.id;
+}
+
+let editorRange = null; // posição do cursor no editor (para inserir a foto no sítio certo)
+document.addEventListener('selectionchange', () => {
+  const sel = getSelection();
+  if (sel.rangeCount && $('#page-text') && $('#page-text').contains(sel.anchorNode)) editorRange = sel.getRangeAt(0).cloneRange();
+});
+
+function insertImageBlockPlaceholder() {
+  const ed = $('#page-text');
+  let line = null;
+  if (editorRange && ed.contains(editorRange.startContainer)) {
+    line = editorRange.startContainer;
+    while (line && line.parentNode !== ed) line = line.parentNode;
+  }
+  const ph = document.createElement('div');
+  ph.className = 'l-img uploading';
+  ph.contentEditable = 'false';
+  ph.innerHTML = `<span class="img-wait">${icon('image', 20)}A carregar foto…</span>`;
+  if (line && line.nextSibling) ed.insertBefore(ph, line.nextSibling);
+  else if (line) ed.appendChild(ph);
+  else ed.appendChild(ph);
+  if (!ph.nextSibling || ph.nextSibling.classList?.contains('l-img')) {
+    const after = document.createElement('div');
+    after.innerHTML = '<br>';
+    ed.insertBefore(after, ph.nextSibling);
+  }
+  return ph;
+}
+
+async function addPhotos(files) {
+  if (!state.page || !state.page.editing) return;
+  if (!state.driveOk) { toast('Para guardar fotos, autoriza primeiro a Google Drive (botão na página).'); return; }
+  if (!ensureAuth(() => addPhotos(files))) return;
+  for (const file of files) {
+    const ph = insertImageBlockPlaceholder();
+    try {
+      const id = await uploadImage(await shrinkImage(file));
+      const tmp = document.createElement('div');
+      tmp.innerHTML = imgBlockHtml(id);
+      const block = tmp.firstChild;
+      ph.replaceWith(block);
+      hydrateImages(block);
+      const next = block.nextSibling;
+      if (next) { const r = document.createRange(); r.selectNodeContents(next); r.collapse(true); const s2 = getSelection(); s2.removeAllRanges(); s2.addRange(r); }
+      onPageInput();
+    } catch (err) {
+      ph.remove();
+      fail(err);
+    }
+  }
+}
+
+function openLightbox(src) {
+  const lb = $('#lightbox');
+  lb.querySelector('img').src = src;
+  lb.classList.remove('hidden');
 }
 
 function onPageViewClick(e) {
@@ -2322,6 +2453,29 @@ function init() {
   $('#page-text').addEventListener('input', onPageInput);
   $('#page-text').addEventListener('keydown', onPageKeydown);
   $('#page-text').addEventListener('paste', onPagePaste);
+  $('#page-text').addEventListener('dragover', (e) => { if ([...(e.dataTransfer.items || [])].some((i) => i.type.startsWith('image/'))) e.preventDefault(); });
+  $('#page-text').addEventListener('drop', (e) => {
+    const files = [...(e.dataTransfer.files || [])].filter((f) => f.type.startsWith('image/'));
+    if (!files.length) return;
+    e.preventDefault();
+    addPhotos(files);
+  });
+  $('#page-text').addEventListener('click', (e) => {
+    const x = e.target.closest('.img-x');
+    if (x) { e.preventDefault(); const blk = x.closest('.l-img'); blk.remove(); onPageInput(); return; }
+    const im = e.target.closest('.l-img img');
+    if (im && im.src) openLightbox(im.src);
+  });
+  $('#photo-input').addEventListener('change', (e) => {
+    const files = [...e.target.files].filter((f) => f.type.startsWith('image/'));
+    e.target.value = '';
+    if (files.length) addPhotos(files);
+  });
+  $('#page-view').addEventListener('click', (e) => {
+    const im = e.target.closest('.md-img img');
+    if (im && im.src) { e.stopPropagation(); openLightbox(im.src); }
+  }, true);
+  $('#lightbox').addEventListener('click', () => $('#lightbox').classList.add('hidden'));
   $('#page-text').addEventListener('keyup', (e) => { if (e.key.startsWith('Arrow')) onPageInput(); });
   $('#page-text').addEventListener('click', onPageInput);
   $('#md-toolbar').addEventListener('mousedown', (e) => e.preventDefault());

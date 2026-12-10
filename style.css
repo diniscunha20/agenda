@@ -762,3 +762,28 @@ body::after {
 .item, .item * { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .item { touch-action: manipulation; }
 .item.pressing { transform: scale(0.965); transition: transform 0.42s cubic-bezier(0.3, 0, 0.2, 1), box-shadow 0.42s; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+
+/* ---------- fotos nas páginas ---------- */
+.md-img { margin: 10px 0; }
+.md-img img, .l-img img {
+  display: block; max-width: 100%; max-height: 70vh; border-radius: 14px;
+  box-shadow: var(--shadow-sm); background: var(--card-2); cursor: zoom-in;
+}
+img.loading { min-width: 160px; min-height: 110px; animation: pulse 1.2s ease-in-out infinite alternate; }
+img.broken { min-width: 160px; min-height: 60px; opacity: 0.5; }
+@keyframes pulse { from { opacity: 0.45; } to { opacity: 0.9; } }
+.editor > .l-img { position: relative; margin: 8px 0; width: fit-content; max-width: 100%; min-height: 0; user-select: none; }
+.img-x {
+  position: absolute; top: 8px; right: 8px; width: 30px; height: 30px; border-radius: 50%;
+  display: grid; place-items: center; background: rgb(0 0 0 / 55%); color: #fff;
+  backdrop-filter: blur(4px);
+}
+.img-x:hover { background: var(--late); }
+.l-img.uploading { padding: 18px 16px; border: 1px dashed var(--line); border-radius: 14px; color: var(--muted); width: auto; }
+.img-wait { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; animation: pulse 1s ease-in-out infinite alternate; }
+.lightbox {
+  position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: 16px;
+  background: rgb(0 0 0 / 88%); cursor: zoom-out; animation: fadeIn 0.2s var(--ease) backwards;
+}
+.lightbox img { max-width: 100%; max-height: 100%; border-radius: 10px; }
+.md-toolbar [data-photo] .ic { color: var(--accent-text); }

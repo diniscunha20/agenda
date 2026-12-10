@@ -11,15 +11,15 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Agenda">
 <title>Agenda</title>
-<link rel="manifest" href="manifest.webmanifest?v=21">
+<link rel="manifest" href="manifest.webmanifest?v=22">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="stylesheet" href="style.css?v=21">
-<script src="theme.js?v=21"></script>
+<link rel="stylesheet" href="style.css?v=22">
+<script src="theme.js?v=22"></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
-<script src="config.js?v=21"></script>
-<script src="icons.js?v=21" defer></script>
-<script src="app.js?v=21" defer></script>
+<script src="config.js?v=22"></script>
+<script src="icons.js?v=22" defer></script>
+<script src="app.js?v=22" defer></script>
 </head>
 <body>
 <div class="shell">
@@ -126,6 +126,7 @@
         <button type="button" data-ins="## "><span data-icon="heading" data-size="15"></span>Título</button>
         <button type="button" data-ins="- "><span data-icon="list" data-size="15"></span>Lista</button>
         <button type="button" data-ins="@"><span data-icon="at-sign" data-size="15"></span>Mencionar</button>
+        <button type="button" data-photo><span data-icon="image" data-size="15"></span>Foto</button>
       </div>
       <div id="mention-box" class="mention-box hidden"></div>
       <div id="page-text" class="editor" contenteditable="true" spellcheck="true" data-placeholder="Escreve à vontade… Usa @ para mencionar uma tarefa ou evento, ou @add para criar uma tarefa."></div>
@@ -220,6 +221,9 @@
 
 <div id="ctx-scrim" class="ctx-scrim hidden" aria-hidden="true"></div>
 <div id="ctx-menu" class="ctx-menu hidden" role="menu"></div>
+
+<input type="file" id="photo-input" accept="image/*" multiple hidden>
+<div id="lightbox" class="lightbox hidden" role="dialog" aria-label="Foto"><img alt="Foto"></div>
 
 <div id="toast" class="toast" role="status"></div>
 </body>
