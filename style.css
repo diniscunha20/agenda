@@ -787,3 +787,54 @@ img.broken { min-width: 160px; min-height: 60px; opacity: 0.5; }
 }
 .lightbox img { max-width: 100%; max-height: 100%; border-radius: 10px; }
 .md-toolbar [data-photo] .ic { color: var(--accent-text); }
+
+/* ---------- Semana: calendário contínuo ---------- */
+.cal-week { margin: 4px 0 26px; }
+.cal-week-head {
+  display: flex; align-items: center; gap: 8px; margin: 18px 4px 6px;
+  font-size: 15px; font-weight: 750; letter-spacing: -0.01em; color: var(--text);
+}
+.cal-week-head small {
+  font-size: 11.5px; font-weight: 700; padding: 2px 9px; border-radius: 99px;
+  background: var(--card-2); color: var(--muted);
+}
+.cal-week.is-current .cal-week-head small { background: var(--accent-soft); color: var(--accent-text); }
+.cal .day-col { margin: 10px 0 6px; }
+.cal .day-col.is-past { opacity: 0.72; }
+.cal .day-col.is-past:hover { opacity: 1; }
+.day-head .dnum {
+  min-width: 24px; height: 24px; padding: 0 6px; border-radius: 99px; display: inline-grid; place-items: center;
+  font-size: 13px; font-weight: 750; color: var(--text); background: var(--card-2); letter-spacing: 0;
+}
+.day-col.is-today .day-head .dnum { background: var(--accent); color: var(--on-accent); }
+.cal .empty.free { margin: 0 4px 4px; padding: 2px 0 6px; font-size: 13px; }
+.cal-sentinel { height: 1px; }
+
+/* tarefas atrasadas mostradas no dia de hoje */
+.late-box {
+  background: color-mix(in srgb, var(--late) 8%, var(--card)); border: 1px solid color-mix(in srgb, var(--late) 26%, transparent);
+  border-radius: 16px; padding: 8px 8px 0; margin-bottom: 10px;
+}
+.late-head { display: flex; align-items: center; gap: 6px; margin: 2px 4px 8px; font-size: 12px; font-weight: 750; text-transform: uppercase; letter-spacing: 0.06em; color: var(--late); }
+.late-head span { font-size: 11px; padding: 0 7px; border-radius: 99px; background: color-mix(in srgb, var(--late) 16%, var(--card)); letter-spacing: 0; }
+.late-box .item { box-shadow: 0 1px 2px rgb(0 0 0 / 4%); }
+
+/* PC largo: cada semana numa linha de 7 colunas, como um calendário */
+@media (min-width: 1280px) {
+  .cal .week-grid { display: flex; align-items: stretch; gap: 10px; }
+  .cal .week-grid > .day-col { flex: 1 1 0; min-width: 0; min-height: 150px; padding: 10px 8px 4px; margin: 0; }
+  .cal .week-grid > .day-col.expanded { flex: 2.4 1 0; }
+  .cal .late-head { white-space: nowrap; overflow: hidden; }
+  .cal .day-head { gap: 6px; }
+  .cal .day-head .cnt { display: none; }
+  .cal .qa-form { flex-wrap: wrap; }
+  .cal .week-grid .item { padding: 9px 9px; gap: 8px; font-size: 14px; }
+  .cal .week-grid .item .chev { display: none; }
+  .cal .week-grid .ev .time { width: 38px; font-size: 12.5px; }
+  .cal .week-grid .due { display: none; }
+  .cal .late-box { padding: 6px 5px 0; }
+}
+@media (min-width: 1280px) {
+  .cal .week-grid .item { font-size: 13.5px; }
+  .cal .week-grid .item * { overflow-wrap: break-word; word-break: normal; hyphens: auto; }
+}

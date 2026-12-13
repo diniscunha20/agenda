@@ -22,7 +22,9 @@ const state = {
   group: null,        // filtro de grupo ativo
   expandedDay: null,  // dia aberto na vista Semana (yyyy-mm-dd)
   dayOffset: 0,       // dia mostrado na aba Hoje (0 = hoje)
-  weekOffset: 0,      // semana mostrada na aba Semana (0 = próximos 7 dias)
+  weekOffset: 0,      // semana visível no calendário (0 = a semana de hoje, de segunda a domingo)
+  calFrom: -1,        // primeira semana carregada no calendário (relativa à de hoje)
+  calTo: 5,           // última semana carregada
   detail: null,       // { kind: 'event'|'task', key }
   editing: null,      // { kind, e|t } quando o formulário está a editar
   formGroup: '',      // grupo escolhido no formulário
@@ -609,13 +611,13 @@ function eventHtml(ev, day) {
   </button>`;
 }
 
-function taskHtml(t, showDue = true) {
+function taskHtml(t, showDue = true, prefix = 't') {
   const m = taskMeta(t);
   const due = taskDue(t);
   const done = isDone(t);
   const overdue = !done && due && due < today();
   const sub = [m.time ? `${icon('clock', 13)}${m.time}` : '', m.notes ? esc(m.notes.split('\n')[0]) : ''].filter(Boolean).join(' · ');
-  return `<div class="item task${done ? ' is-done' : ''}" data-k="t:${esc(t.id)}">
+  return `<div class="item task${done ? ' is-done' : ''}${prefix === 'tl' ? ' is-late' : ''}" data-k="${prefix}:${esc(t.id)}">
     <button type="button" class="check${done ? ' done' : ''}" data-task="${esc(t.id)}" aria-label="${done ? 'Reabrir' : 'Concluir'} ${esc(t.title)}">${icon('check', 14)}</button>
     <button type="button" class="body open" data-task-open="${esc(t.id)}"><span class="title">${esc(t.title)}</span>
     ${m.group || sub ? `<span class="meta">${tagHtml(m.group)}${sub}</span>` : ''}</button>
@@ -695,41 +697,136 @@ function quickAddHtml(day) {
   </div>`;
 }
 
-const weekStart = () => addDays(today(), 7 * state.weekOffset);
-function weekRangeLabel(long) {
-  const a = weekStart(), b = addDays(a, DAYS - 1);
+/* ---------- Semana: calendário contínuo (segunda a domingo), carregado à medida do scroll ---------- */
+const mondayOf = (d) => addDays(startOfDay(d), -((d.getDay() + 6) % 7));
+const calWeek = (off) => addDays(mondayOf(today()), 7 * off);
+const weekStart = () => calWeek(state.weekOffset);
+function rangeLabel(monday, long) {
+  const b = addDays(monday, 6);
   const o = long ? { day: 'numeric', month: 'long' } : { day: 'numeric', month: 'short' };
-  return a.getMonth() === b.getMonth()
-    ? `${a.getDate()} – ${fmtDay(b, o)}`
-    : `${fmtDay(a, o)} – ${fmtDay(b, o)}`;
+  return monday.getMonth() === b.getMonth() ? `${monday.getDate()} – ${fmtDay(b, o)}` : `${fmtDay(monday, o)} – ${fmtDay(b, o)}`;
 }
-function changeWeek(delta) {
-  const prev = state.weekOffset;
-  state.weekOffset = delta === 0 ? 0 : state.weekOffset + delta;
-  if (state.weekOffset === prev) return;
-  state.expandedDay = null;
-  render(state.weekOffset > prev ? 'slide-l' : 'slide-r');
-  ensureEventsFor(weekStart(), DAYS);
+const weekRangeLabel = (long) => rangeLabel(weekStart(), long);
+const weekName = (off) => (off === 0 ? 'Esta semana' : off === 1 ? 'Próxima semana' : off === -1 ? 'Semana passada' : '');
+
+function dayColHtml(day) {
+  const k = ymd(day);
+  const t0 = today();
+  const open = state.expandedDay === k;
+  const isToday = sameDay(day, t0);
+  const evs = eventsOnDay(day);
+  const tasks = openFirst(state.tasks.filter((t) => { const d = taskDue(t); return d && +d === +day && visibleTask(t); }));
+  // No dia de hoje mostra também o que ficou por fazer de dias anteriores.
+  const late = isToday ? state.tasks
+    .filter((t) => !isDone(t) && visibleTask(t) && taskDue(t) && taskDue(t) < t0)
+    .sort((a, b) => taskDue(a) - taskDue(b)) : [];
+  const lateHtml = late.length
+    ? `<div class="late-box" data-k="late:${k}"><div class="late-head">${icon('history', 13)}Ficou por fazer<span>${late.length}</span></div>${late.map((t) => taskHtml(t, true, 'tl')).join('')}</div>`
+    : '';
+  const inner = lateHtml + evs.map((e) => eventHtml(e, day)).join('') + tasks.map((t) => taskHtml(t, false)).join('');
+  const n = evs.length + tasks.length;
+  const wd = isToday ? 'Hoje' : cap(fmtDay(day, { weekday: 'short' }).replace('.', ''));
+  return `<section class="group day-col${isToday ? ' is-today' : ''}${day < t0 ? ' is-past' : ''}${open ? ' expanded' : ''}" data-k="d:${k}" data-date="${k}">
+    <h3><button type="button" class="day-head" data-expand="${k}" aria-expanded="${open}">
+      <span>${wd}</span><b class="dnum">${day.getDate()}</b>${n ? `<span class="cnt">${n}</span>` : ''}
+      <span class="day-add">${icon(open ? 'x' : 'plus', 15)}</span></button></h3>
+    ${open ? quickAddHtml(day) : ''}
+    ${inner || (open ? '' : '<p class="empty free">Livre</p>')}</section>`;
 }
 
 function renderWeek() {
-  const t0 = weekStart();
-  let html = '';
-  for (let i = 0; i < DAYS; i++) {
-    const day = addDays(t0, i);
-    const k = ymd(day);
-    const open = state.expandedDay === k;
-    const evs = eventsOnDay(day);
-    const tasks = openFirst(state.tasks.filter((t) => { const d = taskDue(t); return d && +d === +day && visibleTask(t); }));
-    const inner = evs.map((e) => eventHtml(e, day)).join('') + tasks.map((t) => taskHtml(t, false)).join('');
-    html += `<section class="group day-col${sameDay(day, today()) ? ' is-today' : ''}${open ? ' expanded' : ''}" data-k="d:${k}">
-      <h3><button type="button" class="day-head" data-expand="${k}" aria-expanded="${open}">
-        <span>${dayName(day)}</span>${evs.length + tasks.length ? `<span class="cnt">${evs.length + tasks.length}</span>` : ''}
-        <span class="day-add">${icon(open ? 'x' : 'plus', 15)}</span></button></h3>
-      ${open ? quickAddHtml(day) : ''}
-      ${inner || (open ? '' : empty('Livre'))}</section>`;
+  let html = '<div class="cal-sentinel" data-k="s-top"></div>';
+  for (let w = state.calFrom; w <= state.calTo; w++) {
+    const m = calWeek(w);
+    const k = ymd(m);
+    let days = '';
+    for (let i = 0; i < 7; i++) days += dayColHtml(addDays(m, i));
+    const name = weekName(w);
+    html += `<section class="cal-week${w === 0 ? ' is-current' : ''}" data-k="w:${k}" data-woff="${w}">
+      <h2 class="cal-week-head"><span>${esc(cap(rangeLabel(m, true)))}</span>${name ? `<small>${name}</small>` : ''}</h2>
+      <div class="view-grid week-grid" data-k="g:${k}">${days}</div></section>`;
   }
-  return `<div class="view-grid week-grid" data-k="grid-week">${html}</div>`;
+  html += '<div class="cal-sentinel" data-k="s-bot"></div>';
+  return `<div class="cal" data-k="cal">${html}</div>`;
+}
+
+const headerH = () => ($('.top').getBoundingClientRect().bottom || 0) + ($('#groupbar').offsetHeight || 0);
+
+let calLockUntil = 0;   // durante um salto (setas, Hoje, data) não carregar semanas novas
+function scrollToEl(el, smooth) {
+  if (!el) return;
+  const y = Math.max(0, el.getBoundingClientRect().top + scrollY - headerH() - 8);
+  // saltos grandes são instantâneos; os pequenos deslizam
+  const far = Math.abs(y - scrollY) > innerHeight * 1.2;
+  calLockUntil = performance.now() + (smooth && !far ? 900 : 150);
+  window.scrollTo({ top: y, behavior: smooth && !far ? 'smooth' : 'auto' });
+}
+
+function ensureWeekLoaded(off) {
+  let changed = false;
+  if (off < state.calFrom) { const old = state.calFrom; state.calFrom = off - 1; ensureEventsFor(calWeek(state.calFrom), (old - state.calFrom) * 7); changed = true; }
+  if (off + 3 > state.calTo) { const old = state.calTo; state.calTo = off + 5; ensureEventsFor(calWeek(old + 1), (state.calTo - old) * 7); changed = true; }
+  if (changed) render();
+}
+
+function scrollToWeek(off, smooth = true) {
+  ensureWeekLoaded(off);
+  state.weekOffset = off;
+  updateHeader();
+  scrollToEl(document.querySelector(`.cal-week[data-woff="${off}"]`), smooth);
+}
+
+function scrollToDay(day, smooth = true) {
+  const off = Math.round((mondayOf(day) - mondayOf(today())) / (7 * 86400000));
+  ensureWeekLoaded(off);
+  state.weekOffset = off;
+  updateHeader();
+  // no telemóvel vai ao próprio dia; no PC (semana em linha) vai ao início da semana
+  const wide = matchMedia('(min-width: 1280px)').matches;
+  scrollToEl(document.querySelector(wide ? `.cal-week[data-woff="${off}"]` : `[data-date="${ymd(day)}"]`), smooth);
+}
+
+function changeWeek(delta) {
+  if (delta === 0) scrollToDay(today());
+  else scrollToWeek(state.weekOffset + delta);
+}
+
+// Ao fazer scroll: descobrir a semana visível e carregar mais semanas perto das pontas.
+let calTicking = false, calBusy = false;
+function onCalScroll() {
+  if (state.view !== 'week' || calTicking) return;
+  calTicking = true;
+  requestAnimationFrame(() => {
+    calTicking = false;
+    const top = headerH() + 40;
+    const weeks = document.querySelectorAll('.cal-week');
+    let vis = null;
+    for (const w of weeks) { if (w.getBoundingClientRect().bottom > top) { vis = w; break; } }
+    if (vis) {
+      const off = Number(vis.dataset.woff);
+      if (off !== state.weekOffset) { state.weekOffset = off; updateHeader(); }
+    }
+    if (calBusy || performance.now() < calLockUntil) return;
+    const nearBottom = document.documentElement.scrollHeight - (scrollY + innerHeight) < 900;
+    const nearTop = scrollY < 300;
+    if (nearBottom && state.calTo < 60) {
+      calBusy = true;
+      const old = state.calTo;
+      state.calTo += 3;
+      render();
+      ensureEventsFor(calWeek(old + 1), 21);
+      setTimeout(() => { calBusy = false; }, 250);
+    } else if (nearTop && state.calFrom > -52) {
+      calBusy = true;
+      const first = document.querySelector('.cal-week');
+      pendingAnchor = first ? first.getAttribute('data-k') : null;
+      const old = state.calFrom;
+      state.calFrom -= 2;
+      render();
+      ensureEventsFor(calWeek(state.calFrom), (old - state.calFrom) * 7);
+      setTimeout(() => { calBusy = false; }, 250);
+    }
+  });
 }
 
 async function quickAddTask(dayKey, text) {
@@ -885,26 +982,7 @@ function patchHTML(container, html) {
 
 const VIEW_ORDER = ['today', 'week', 'tasks'];
 function render(anim) {
-  const titles = { today: 'Hoje', week: matchMedia('(max-width: 959px)').matches ? 'Semana' : 'Próximos 7 dias', tasks: 'Tarefas' };
-  const sd = selectedDay();
-  const shortDay = ['Hoje', 'Amanhã', 'Ontem'].includes(dayName(sd)) ? dayName(sd) : cap(fmtDay(sd, { weekday: 'short', day: 'numeric', month: 'numeric' }));
-  const weekTitle = state.weekOffset === 0 ? titles.week
-    : state.weekOffset === 1 ? 'Próxima semana' : state.weekOffset === -1 ? 'Semana passada' : weekRangeLabel(false);
-  const base = state.view === 'today' ? (matchMedia('(max-width: 959px)').matches ? shortDay : dayName(sd))
-    : state.view === 'week' ? weekTitle : titles[state.view];
-  const nav = state.view === 'today' || state.view === 'week';
-  $('#title-row').classList.toggle('day-mode', nav);
-  $('#eyebrow-row').classList.toggle('day-mode', nav);
-  $('#day-today').classList.toggle('hidden', !((state.view === 'today' && state.dayOffset !== 0) || (state.view === 'week' && state.weekOffset !== 0)));
-  $('#day-today').querySelector('.lbl').textContent = state.view === 'week' ? 'Esta semana' : 'Hoje';
-  $('#day-prev').setAttribute('aria-label', state.view === 'week' ? 'Semana anterior' : 'Dia anterior');
-  $('#day-next').setAttribute('aria-label', state.view === 'week' ? 'Semana seguinte' : 'Dia seguinte');
-  $('#day-input').value = ymd(state.view === 'week' ? weekStart() : selectedDay());
-  $('#view-title').textContent = state.group ? `${base} · ${state.group}` : base;
-  const small = matchMedia('(max-width: 959px)').matches && state.view === 'today';
-  $('#today-label').textContent = state.view === 'week'
-    ? cap(weekRangeLabel(!matchMedia('(max-width: 959px)').matches))
-    : cap(fmtDay(state.view === 'today' ? selectedDay() : new Date(), { weekday: small ? 'short' : 'long', day: 'numeric', month: small ? 'short' : 'long' }));
+  updateHeader();
   document.querySelectorAll('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
   moveIndicator();
   renderGroupBar();
@@ -921,16 +999,40 @@ function render(anim) {
   }
 }
 
+function updateHeader() {
+  const titles = { today: 'Hoje', week: 'Semana', tasks: 'Tarefas' };
+  const sd = selectedDay();
+  const shortDay = ['Hoje', 'Amanhã', 'Ontem'].includes(dayName(sd)) ? dayName(sd) : cap(fmtDay(sd, { weekday: 'short', day: 'numeric', month: 'numeric' }));
+  const weekTitle = weekName(state.weekOffset) || weekRangeLabel(false);
+  const base = state.view === 'today' ? (matchMedia('(max-width: 959px)').matches ? shortDay : dayName(sd))
+    : state.view === 'week' ? weekTitle : titles[state.view];
+  const nav = state.view === 'today' || state.view === 'week';
+  $('#title-row').classList.toggle('day-mode', nav);
+  $('#eyebrow-row').classList.toggle('day-mode', nav);
+  $('#day-today').classList.toggle('hidden', !((state.view === 'today' && state.dayOffset !== 0) || (state.view === 'week' && state.weekOffset !== 0)));
+  $('#day-today').querySelector('.lbl').textContent = state.view === 'week' ? 'Esta semana' : 'Hoje';
+  $('#day-prev').setAttribute('aria-label', state.view === 'week' ? 'Semana anterior' : 'Dia anterior');
+  $('#day-next').setAttribute('aria-label', state.view === 'week' ? 'Semana seguinte' : 'Dia seguinte');
+  $('#day-input').value = ymd(state.view === 'week' ? weekStart() : selectedDay());
+  $('#view-title').textContent = state.group ? `${base} · ${state.group}` : base;
+  const small = matchMedia('(max-width: 959px)').matches && state.view === 'today';
+  $('#today-label').textContent = state.view === 'week'
+    ? cap(weekRangeLabel(!matchMedia('(max-width: 959px)').matches))
+    : cap(fmtDay(state.view === 'today' ? selectedDay() : new Date(), { weekday: small ? 'short' : 'long', day: 'numeric', month: small ? 'short' : 'long' }));
+}
+
 function switchView(view) {
   if (view === state.view) {
     if (view === 'today' && state.dayOffset !== 0) changeDay(0);
-    if (view === 'week' && state.weekOffset !== 0) changeWeek(0);
+    if (view === 'week') changeWeek(0);
     return;
   }
   const dir = VIEW_ORDER.indexOf(view) > VIEW_ORDER.indexOf(state.view) ? 'slide-l' : 'slide-r';
   state.view = view;
+  if (view === 'week') { state.weekOffset = 0; state.calFrom = -1; state.calTo = 5; ensureEventsFor(calWeek(-1), 7 * 7); }
   render(dir);
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (view === 'week') requestAnimationFrame(() => scrollToDay(today(), false));
+  else window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function moveIndicator() {
@@ -1265,13 +1367,14 @@ async function deleteCurrent() {
 }
 
 /* ---------- menu ao manter premido (telemóvel) ou botão direito (PC) ---------- */
-const ITEM_SEL = '[data-k^="t:"], [data-k^="e:"]';
+const ITEM_SEL = '[data-k^="t:"], [data-k^="tl:"], [data-k^="e:"]';
 let ctxOpen = null;        // { kind, key, row }
 let swallowClick = false;  // o "clique" que vem a seguir a um toque longo não deve abrir o item
 
 function ctxTarget(row) {
   const k = row.getAttribute('data-k');
-  return k.startsWith('t:') ? { kind: 'task', key: k.slice(2) } : { kind: 'event', key: k.slice(2) };
+  const id = k.slice(k.indexOf(':') + 1);
+  return k.startsWith('e:') ? { kind: 'event', key: id } : { kind: 'task', key: id };
 }
 
 function openCtxMenu(row, x, y) {
@@ -2355,12 +2458,10 @@ function init() {
   $('#day-input').addEventListener('change', (e) => {
     if (!e.target.value) return;
     const picked = parseYmd(e.target.value);
-    if (state.view === 'week') {
-      const target = Math.floor((picked - today()) / (7 * 86400000));
-      if (target !== state.weekOffset) changeWeek(target - state.weekOffset);
-    }
+    if (state.view === 'week') scrollToDay(picked);
     else goToDay(picked);
   });
+  window.addEventListener('scroll', onCalScroll, { passive: true });
   $('#content').addEventListener('submit', async (e) => {
     const f = e.target.closest('.qa-form');
     if (!f) return;
